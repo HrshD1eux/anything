@@ -48,7 +48,6 @@ jobs:
 
       - name: Commit bumped version and push release tag
         run: |
-          NEW_VER="${{ steps.bump.outputs.version }}"
           TAG="${{ steps.bump.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -67,7 +66,7 @@ jobs:
           fi
 
   package-windows:
-    name: Package Windows Setup (.exe + .zip)
+    name: Package Windows (Setup + Portable)
     needs: version-bump
     runs-on: windows-latest
 
@@ -104,7 +103,7 @@ jobs:
             dist/*.zip
 
   package-macos:
-    name: Package macOS Setup (.dmg + .pkg)
+    name: Package macOS (Setup + Portable)
     needs: version-bump
     runs-on: macos-latest
 
@@ -120,7 +119,7 @@ jobs:
       - name: Run macOS tests
         run: cargo test --workspace
 
-      - name: Build macOS .app, .dmg, and .pkg installers
+      - name: Build macOS .dmg, .pkg, and portable archives
         run: bash ./scripts/package-macos.sh "${{ needs.version-bump.outputs.version }}"
 
       - uses: actions/upload-artifact@v4
@@ -129,9 +128,11 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.pkg
+            dist/*.tar.gz
+            dist/*.zip
 
   package-linux:
-    name: Package Linux Setup (.deb + .tar.gz)
+    name: Package Linux (Setup + Portable)
     needs: version-bump
     runs-on: ubuntu-latest
 
@@ -160,7 +161,7 @@ jobs:
       - name: Run Linux tests
         run: cargo test --workspace
 
-      - name: Build Linux .deb and .tar.gz setup packages
+      - name: Build Linux .deb and portable tar.gz
         run: bash ./scripts/package-linux.sh "${{ needs.version-bump.outputs.version }}"
 
       - uses: actions/upload-artifact@v4
@@ -176,6 +177,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate categorized changelog
+        run: python3 scripts/release-notes.py "${{ needs.version-bump.outputs.tag }}" -o RELEASE_NOTES.md
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -192,5 +200,5 @@ jobs:
         with:
           tag_name: ${{ needs.version-bump.outputs.tag }}
           name: Anything ${{ needs.version-bump.outputs.tag }}
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           files: release-assets/*

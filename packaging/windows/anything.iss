@@ -27,6 +27,7 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir={#OutputDir}
 OutputBaseFilename=Anything-{#AppVersion}-win64-setup
+LicenseFile={#SourceDir}\LICENSE
 UninstallDisplayIcon={app}\anything.exe
 CloseApplications=yes
 RestartApplications=no
@@ -43,6 +44,7 @@ Source: "{#SourceDir}\target\release\anything.exe"; DestDir: "{app}"; Flags: ign
 Source: "{#SourceDir}\target\release\anything-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\target\release\anything-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Anything"; Filename: "{app}\anything.exe"

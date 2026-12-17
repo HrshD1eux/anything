@@ -1,110 +1,111 @@
 # Anything
 
-Fast, lightweight Windows file search, disk-usage analyzer, and duplicate finder written in Rust — inspired by classic instant NTFS desktop search utilities while adding modern content search, fuzzy matching, folder size analysis, and duplicate verification.
+Fast, open-source desktop file search, disk-usage analyzer, and duplicate finder written in Rust — inspired by classic instant NTFS desktop search utilities while adding integrated folder size analysis, content search, fuzzy matching, and `BLAKE3` duplicate verification.
 
-Anything indexes local NTFS volumes directly from the raw `$MFT` and tracks live filesystem changes through the NTFS USN Change Journal, with a `ReadDirectoryChangesW` directory-walk fallback for non-NTFS or user-included folders.
+**[Website & Downloads](https://hrshd1eux.github.io/anything/)** · **[GitHub Releases](https://github.com/HrshD1eux/anything/releases)** · **[Contributing](CONTRIBUTING.md)** · **[MIT License](LICENSE)**
+
+---
+
+## Screenshots
+
+### Instant Search & Details Preview (Light Theme)
+![Anything Search Light Theme](docs/assets/search-light.png)
+
+### Disk Usage Analyzer
+![Anything Disk Usage Analyzer](docs/assets/disk-usage.png)
+
+### Two-Stage Duplicate Finder
+![Anything Duplicate Finder](docs/assets/duplicates.png)
+
+### Dark Theme & Live Text/Code Inspection
+![Anything Search Dark Theme](docs/assets/search-dark.png)
+
+---
+
+## Measured Speed & Honest Comparison
+
+All timings below were directly measured on Windows 11 hardware (`A:`, `C:`, `F:`, `H:` — **6,019,032 total indexed filesystem objects**; and a **28,385-entry** benchmark directory in `C:\Windows\System32`):
+
+### 1. Indexing & Query Measurements
+
+| Workload | Scope | Measured Result | Notes |
+|---|---|---|---|
+| **Raw `$MFT` cold index (NTFS)** | 4 NTFS drives (`6,019,032` objects) | **19.74 s total** | `A:` 15.6k (62 ms), `F:` 10.6k (49 ms), `H:` 1.93M (4,022 ms), `C:` 4.06M (15,606 ms) |
+| **Broad 4.3M-hit daemon query** | `6,021,094` indexed objects | **190.87 ms** | Returning top 50,000 sorted rows over IPC (`ANY2`) |
+| **Selective directory walk + index** | `28,385` files (`System32`) | **1,817 ms** scan (`2.2 MB` RAM) | One-time cold `stat` walk in standalone `--walk` mode |
+| **In-memory queries after index** | `28,385` objects | **0.73 – 5.01 ms** | `size:>10mb`: `0.73 ms`, `notepad`: `1.16 ms`, `ext:exe;dll`: `2.74 ms`, multi-term UI: `5.01 ms` |
+| **PowerShell `Get-ChildItem -Recurse`** | `28,385` files (`System32`, warm FS cache) | **580.8 ms** | Unindexed traversal per query (must re-walk disk every run) |
+| **Duplicate grouping (28k items)** | `Size + Name` mode | **6.56 ms** (`500` groups) | In-memory grouping; optional `BLAKE3` pass hashes only size-matched files |
+
+### 2. Ruthless Engineering Trade-Offs (No Sugarcoating)
+
+| Area | Anything (Rust) | Classic C/Win32 NTFS Utilities | Practical Caveat |
+|---|---|---|---|
+| **Cold NTFS `$MFT` scan** | ~19.7 s for 6.0M objects | ~5–12 s on equivalent drives | Single-pass streaming `$MFT` in Rust is fast, though slightly behind hand-tuned C assembly/Win32 buffers |
+| **Memory footprint (~6M items)** | **~550–750 MB RAM** | ~250–350 MB RAM | SoA arena keeps original UTF-8 + lowercased names + adjacency tables for fast queries and Disk Usage |
+| **Incremental live updates** | Windows USN Journal + `ReadDirectoryChangesW` | Windows USN Journal | macOS and Linux builds currently perform directory walks without `FSEvents` / `fanotify` live watchers yet |
+| **Built-in analysis tools** | Disk Usage (OS `Total/Used/Free` + folder tree), `BLAKE3` dupes, `content:` | Focuses purely on name/property indexing | Built to replace external tree-size and dupe tools inside one desktop binary |
+| **Packaging & SmartScreen** | Open-source MIT builds + Inno Setup `.exe` / `.dmg` / `.pkg` / `.deb` | Signed proprietary installers | Release binaries are currently unsigned (Windows SmartScreen / macOS Gatekeeper prompts apply until signed) |
+
+---
 
 ## Features
 
-- **Raw `$MFT` + USN Journal indexing**: Streams NTFS `$MFT` records (supporting 512e/4Kn sector alignment and `$ATTRIBUTE_LIST` extension records) into a compact Structure-of-Arrays (SoA) arena (`sf-core` / `sf-ntfs`) and applies live updates without periodic disk rescans.
-- **Query language (`sf-query`)**:
-  - Boolean operators: space (`AND`), `|` (`OR`), `!` (`NOT`), and grouping parentheses `(...)`
-  - Filters: `ext:`, `size:`, `dm:`, `path:`, `content:`, `fuzzy:` (`nucleo-matcher`), `regex:`, and `*` / `?` wildcards
-  - Search toggles: `Case` (`Ctrl+I`), `Path` (`Ctrl+U`), `Word` (`Ctrl+B`), `Regex` (`Ctrl+R`), and `Fuzzy`
-- **Built-in & Custom Quick Filters**:
+- **Raw `$MFT` + USN Journal indexing (Windows)**: Streams NTFS `$MFT` records (supporting 512e/4Kn sector alignment, `$ATTRIBUTE_LIST` extension records, and WOF compression) into a Structure-of-Arrays (SoA) arena (`sf-core` / `sf-ntfs`) and applies live journal deltas without periodic rescans.
+- **Expressive Query Language**:
+  - Boolean logic: space (`AND`), `|` (`OR`), `!` (`NOT`), parentheses `(...)`
+  - Filters: `ext:`, `size:`, `dm:`, `path:`, `content:`, `fuzzy:` (`nucleo-matcher`), `regex:`, `*` / `?` wildcards
+  - Mode pills & shortcuts: `Case` (`Ctrl+I`), `Path` (`Ctrl+U`), `Word` (`Ctrl+B`), `Regex` (`Ctrl+R`), `Fuzzy`
+- **Quick & Custom Filters**:
   - Built-in categories (`All`, `Folders`, `Files`, `Documents`, `Images`, `Audio`, `Video`, `Archives`, `Code`)
-  - Customizable filter pills (`Excel`, `Word`, `PDF`, `Corel`, plus `+ Custom` to define your own extension or query presets)
-- **Built-in Exclude Filters**: Ships with default exclusions for noisy/temporary entries (`!*`, `~$*`, `*.tmp`, `*~1*`, `.git`, `.cargo`, `node_modules`, `target`) plus editable user rules.
-- **Accurate Disk Usage Analyzer**:
-  - All-Volumes dashboard showing OS-exact **Total Space**, **Used Space (%)**, **Free Space**, **Item counts**, and MFT-indexed file totals across drives
-  - Instant drill-down into folder trees without walking directories on disk
-- **Two-Stage Duplicate Finder**: Groups candidates by size or `(size, name)` in memory first, and optionally verifies byte-identical content using `BLAKE3` while skipping offline/cloud placeholder files.
-- **Responsive Desktop UI (`anything.exe`)**:
-  - Virtualized results table (`egui` / `eframe`) capped at top 50,000 hits for instant scrolling, with multi-row selection (`Ctrl+Click` / `Shift+Click`)
-  - File-type icons (folders, documents, spreadsheets, presentations, PDF, CorelDRAW `.cdr`, Adobe `.psd`/`.ai`, CAD `.dwg`/`.dxf`, images, audio, video, archives, code, executables)
-  - Options (`Ctrl+P`) to configure UI themes (`Light`, `Dark`, `Classic`), global toggle hotkey (`Alt+Space` / `Ctrl+Alt+F` / `Win+Alt+Space`), and custom `--include` folders
-  - Export results (`Ctrl+S`) to CSV, EFU, or TXT; Bookmarks (`Ctrl+D`); Keyboard shortcuts help (`F1`); right-click Shell actions / Properties / Delete / Rename / `CF_HDROP` copy & drag-out
+  - Customizable extension/query pills (`Excel`, `Word`, `PDF`, `Corel`, `+ Custom`)
+- **Exclude Rules**: Pre-configured noise exclusions (`!*`, `~$*`, `*.tmp`, `*~1*`, `.git`, `.cargo`, `node_modules`, `target`) plus editable user rules.
+- **Accurate Disk Usage Analyzer**: Shows OS-exact **Total Space**, **Used Space (%)**, **Free Space**, **Item counts**, and indexed folder sizes with instant drill-down.
+- **Two-Stage Duplicate Finder**: Groups candidates by size or `(size, name)` in memory first, then optionally verifies byte identity with `BLAKE3` while skipping cloud placeholders.
+- **Desktop UX (`anything`)**:
+  - Virtualized results table (top 50,000 sorted matches) with multi-row selection (`Ctrl+Click` / `Shift+Click`)
+  - File-type badge icons (`pdf`, `xlsx`, `docx`, `cdr`, `psd`, `ai`, code, archives, media, executables)
+  - Themes (`Light`, `Dark`, `Classic`), configurable global hotkey (`Alt+Space`), bookmarks (`Ctrl+D`), export (`CSV` / `EFU` / `TXT`), and keyboard shortcuts reference (`F1`).
 
-## Workspace Crates & Binaries
+---
 
-| Crate | Binary | Role |
+## Installation & Running
+
+Download installers or portable archives from **[GitHub Releases](https://github.com/HrshD1eux/anything/releases)**:
+
+| Platform | Installer / Package | Portable Archive |
 |---|---|---|
-| `crates/sf-core` | — | SoA `IndexArena` storage, `FileId`, path/name reconstruction, snapshot persistence, OS volume space queries |
-| `crates/sf-ntfs` | — | Raw `$MFT` reader, NTFS USN Journal watcher, `ReadDirectoryChangesW` folder watcher |
-| `crates/sf-query` | — | Query parser and evaluator (booleans, wildcards, regex, fuzzy, content, disk usage, duplicates) |
-| `crates/sf-ipc` | — | Versioned Windows Named Pipe protocol (`\\.\pipe\anything`) with overlapped accept |
-| `crates/sf-service` | `anything-service.exe` | Elevated indexing daemon / Windows Service (`AnythingService`) |
-| `crates/sf-cli` | `anything-cli.exe` | Command-line search client |
-| `crates/sf-ui` | `anything.exe` | Native desktop application |
+| **Windows (x64)** | `Anything-<ver>-win64-setup.exe` | `Anything-<ver>-win64-portable.zip` |
+| **macOS** | `Anything-<ver>-macos-<arch>.dmg` / `.pkg` | `Anything-<ver>-macos-<arch>-portable.tar.gz` / `.zip` |
+| **Linux** | `anything_<ver>_amd64.deb` | `anything-<ver>-linux-x86_64.tar.gz` |
 
-## Build
-
-Requires a Windows Rust toolchain (`rustup` / `cargo`):
-
-```powershell
-cargo build --release --workspace
-```
-
-Run the test suite:
+### Building from Source
 
 ```powershell
 cargo test --workspace
+cargo build --release --workspace
 ```
 
-Create platform setup bundles locally:
+**Windows (Service + UI for raw `$MFT` indexing):**
 
 ```powershell
-# Windows (portable .zip + Inno Setup .exe installer when ISCC.exe is installed)
-.\scripts\package-windows.ps1
-```
-
-```bash
-# macOS (.app + .dmg + .pkg)
-./scripts/package-macos.sh
-
-# Linux (.deb + .tar.gz with install.sh)
-./scripts/package-linux.sh
-```
-
-## CI/CD & Automatic Versioning
-
-- **Continuous Integration** (`.github/workflows/ci.yml`): Validates builds and workspace tests across `windows-latest`, `macos-latest`, and `ubuntu-latest`.
-- **Automated Releases** (`.github/workflows/release.yml`): Automatically bumps the workspace SemVer (`patch`, `minor` for `feat:` commits, or `major` for `BREAKING CHANGE` / `!:` commits) via `scripts/bump-version.py`, tags `vX.Y.Z`, builds native Windows (`.exe` setup & `.zip`), macOS (`.dmg` & `.pkg`), and Linux (`.deb` & `.tar.gz`) setup packages, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
-
-## Running
-
-1. Start the indexing service as Administrator (for raw `$MFT` + USN access):
-
-```powershell
-.\target\release\anything-service.exe --console
-```
-
-Or install and start it as a Windows Service (`AnythingService`):
-
-```powershell
+# Run as Administrator:
 .\target\release\anything-service.exe --install
-```
-
-2. Launch the desktop application:
-
-```powershell
+# Launch UI (as regular user):
 .\target\release\anything.exe
 ```
 
-For unprivileged folder-walk mode without the service:
+**Standalone / Unprivileged Directory Walk (Windows, macOS, Linux):**
 
-```powershell
-.\target\release\anything.exe --walk "C:\Path\To\Folder"
+```bash
+./target/release/anything --walk /path/to/folder
+./target/release/anything-cli --walk /path/to/folder "ext:rs sf-query"
 ```
 
-3. Query from the CLI:
+---
 
-```powershell
-.\target\release\anything-cli.exe "ext:rs sf-query"
-```
+## Contributing & License
 
-## Configuration & Data Paths
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for engineering invariants, testing commands, and release conventions.
 
-- **UI config** (bookmarks, excludes, custom filters, hotkey, theme): `%LOCALAPPDATA%\Anything\config.ini`
-- **Index snapshot**: `%LOCALAPPDATA%\Anything\index.bin` (or `C:\ProgramData\Anything\index.bin` when running under LocalSystem)
-- **Named Pipe**: `\\.\pipe\anything`
+Licensed under the **[MIT License](LICENSE)**.

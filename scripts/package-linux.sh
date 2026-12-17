@@ -121,6 +121,7 @@ cp "target/release/anything-cli" "$TAR_ROOT/anything-cli"
 cp "$DEB_ROOT/usr/share/applications/anything.desktop" "$TAR_ROOT/anything.desktop"
 cp "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/anything.png" "$TAR_ROOT/anything.png"
 cp "README.md" "$TAR_ROOT/README.md"
+cp "LICENSE" "$TAR_ROOT/LICENSE"
 
 cat > "$TAR_ROOT/install.sh" <<'EOF'
 #!/usr/bin/env bash

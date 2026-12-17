@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anything — Fast Desktop File Search, Disk Usage & Duplicate Finder</title>
+  <meta name="description" content="Open-source Rust desktop file search using raw NTFS $MFT + USN Journal indexing, folder disk-usage analysis, content search, and BLAKE3 duplicate verification.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <span>Anything</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#syntax">Query Syntax</a>
+        <a href="#downloads">Downloads</a>
+        <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="container">
+        <div class="hero-meta">Open Source (MIT) · Written in Rust · Windows / macOS / Linux</div>
+        <h1>Instant desktop search, folder disk usage, and duplicate verification in one tool.</h1>
+        <p class="hero-sub">
+          Anything indexes local NTFS volumes directly from the raw <code class="mono">$MFT</code> and tracks live changes through the USN Journal, paired with a Structure-of-Arrays (SoA) query engine, fuzzy matching, and <code class="mono">BLAKE3</code> duplicate verification.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/HrshD1eux/anything/releases/latest" target="_blank" rel="noopener">Download Latest Release</a>
+          <a class="btn" href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">View Source on GitHub</a>
+          <a class="btn" href="#benchmarks">Read Real Benchmarks</a>
+        </div>
+
+        <div class="facts">
+          <div class="fact">
+            <div class="fact-val">6.02M objects</div>
+            <div class="fact-lbl">Indexed across 4 NTFS drives in 19.74s</div>
+          </div>
+          <div class="fact">
+            <div class="fact-val">0.73 – 5.0 ms</div>
+            <div class="fact-lbl">In-memory queries on 28k+ indexed files</div>
+          </div>
+          <div class="fact">
+            <div class="fact-val">Zero Polling</div>
+            <div class="fact-lbl">Live USN Journal &amp; ReadDirectoryChangesW</div>
+          </div>
+          <div class="fact">
+            <div class="fact-val">MIT License</div>
+            <div class="fact-lbl">Setup installers &amp; portable builds for 3 OSes</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="screenshots">
+      <div class="container">
+        <h2>Interface Tour</h2>
+        <p class="section-desc">
+          Built with <code class="mono">egui</code> / <code class="mono">eframe</code> as a responsive desktop application: virtualized results (top 50,000 hits), inline highlight spans, file-type icons, details inspection, and hot-swap themes.
+        </p>
+        <div class="tab-bar" role="tablist" aria-label="Application views">
+          <button class="tab-btn" role="tab" aria-selected="true" data-shot="shot-search-light">Search (Light)</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-shot="shot-disk">Disk Usage</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-shot="shot-dupes">Duplicate Finder</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-shot="shot-search-dark">Dark Theme &amp; Code Preview</button>
+        </div>
+        <div class="shot-frame">
+          <img id="shot-search-light" src="assets/search-light.png" alt="Anything desktop search view in Light theme with Details preview">
+          <img id="shot-disk" src="assets/disk-usage.png" alt="Anything Disk Usage view showing OS Total, Used %, Free, and Total Space" hidden>
+          <img id="shot-dupes" src="assets/duplicates.png" alt="Anything two-stage duplicate finder grouping duplicate files" hidden>
+          <img id="shot-search-dark" src="assets/search-dark.png" alt="Anything desktop search view in Dark theme inspecting Rust source" hidden>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="container">
+        <h2>Core Capabilities</h2>
+        <p class="section-desc">
+          Designed around a persistent daemon (<code class="mono">anything-service</code>) and thin UI/CLI clients so heavy filesystem I/O never stalls scrolling or typing.
+        </p>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Raw $MFT &amp; USN Journal</h3>
+            <p>Reads NTFS Master File Table clusters sequentially on Windows, handling 512e/4Kn sector alignment, <code class="mono">$ATTRIBUTE_LIST</code> extensions, WOF compression, and live USN updates.</p>
+          </div>
+          <div class="card">
+            <h3>Accurate Disk Usage</h3>
+            <p>Combines OS capacity (<code class="mono">GetDiskFreeSpaceExW</code> / <code class="mono">statvfs</code>) with MFT folder aggregation to show exact Used, Free, and Total space per drive alongside folder trees.</p>
+          </div>
+          <div class="card">
+            <h3>Two-Stage Duplicate Finder</h3>
+            <p>Groups candidate sizes in memory within milliseconds, then optionally hashes size-matched groups using <code class="mono">BLAKE3</code> while skipping cloud placeholder files.</p>
+          </div>
+          <div class="card">
+            <h3>Rich Query Engine</h3>
+            <p>Supports boolean AND / OR / NOT, grouping, <code class="mono">ext:</code>, <code class="mono">size:</code>, <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">fuzzy:</code> (<code class="mono">nucleo-matcher</code>), regex, and scoped <code class="mono">content:</code> search.</p>
+          </div>
+          <div class="card">
+            <h3>Custom Quick Filters &amp; Excludes</h3>
+            <p>Ships with editable extension filter pills (<code class="mono">Excel</code>, <code class="mono">Word</code>, <code class="mono">PDF</code>, <code class="mono">Corel</code>, plus <code class="mono">+ Custom</code>) and default excludes for build/temp noise (<code class="mono">.git</code>, <code class="mono">node_modules</code>, <code class="mono">target</code>).</p>
+          </div>
+          <div class="card">
+            <h3>Keyboard-First Workflow</h3>
+            <p>Global show/hide hotkey (<code class="mono">Alt+Space</code>), single-instance tray behavior, multi-row selection, native <code class="mono">CF_HDROP</code> copy/drag-out, rename, Recycle Bin delete, and CSV/EFU/TXT export.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <div class="container">
+        <h2>Measured Speed &amp; Honest Trade-Offs</h2>
+        <p class="section-desc">
+          Real measurements from Windows 11 test runs. No synthetic best-case numbers or hidden caveats.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Benchmark</th>
+                <th>Dataset / Scope</th>
+                <th>Measured Result</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Raw <code class="mono">$MFT</code> cold scan (4 NTFS drives)</td>
+                <td>6,019,032 entries (<code class="mono">A:</code> <code class="mono">C:</code> <code class="mono">F:</code> <code class="mono">H:</code>)</td>
+                <td><strong>19.74 s total</strong></td>
+                <td><code class="mono">A:</code> 62 ms · <code class="mono">F:</code> 49 ms · <code class="mono">H:</code> 4,022 ms · <code class="mono">C:</code> 15,606 ms</td>
+              </tr>
+              <tr>
+                <td>Broad worst-case daemon query</td>
+                <td>6,021,094 objects (4,295,520 matches)</td>
+                <td><strong>190.87 ms</strong></td>
+                <td>Includes IPC transfer and sorting top 50,000 display rows</td>
+              </tr>
+              <tr>
+                <td>Selective indexed queries</td>
+                <td>28,385 files (<code class="mono">System32</code>)</td>
+                <td><strong>0.73 – 5.01 ms</strong></td>
+                <td><code class="mono">size:&gt;10mb</code> (0.73 ms) · <code class="mono">notepad</code> (1.16 ms) · <code class="mono">ext:exe;dll</code> (2.74 ms)</td>
+              </tr>
+              <tr>
+                <td>Unindexed traversal baseline (PowerShell)</td>
+                <td>28,385 files (<code class="mono">System32</code>)</td>
+                <td><strong>580.8 ms</strong> per run</td>
+                <td><code class="mono">Get-ChildItem -Recurse</code> must re-walk disk on every query</td>
+              </tr>
+              <tr>
+                <td>Instant Duplicate Grouping</td>
+                <td>28,385 files (<code class="mono">Size + Name</code>)</td>
+                <td><strong>6.56 ms</strong></td>
+                <td>Found 500 groups (694.5 MB) before optional <code class="mono">BLAKE3</code> verification</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="note-box">
+          <strong>Honest Limitations:</strong>
+          Memory usage at ~6 million objects is roughly <strong>550–750 MB RAM</strong> (roughly 2x classic Win32-only C search tools) because the arena retains original UTF-8 strings, lowercased lookup buffers, and parent-child disk-usage adjacency. Raw <code class="mono">$MFT</code> / USN acceleration is Windows-specific; macOS and Linux builds use recursive directory walking (<code class="mono">--walk</code> or background daemon) without <code class="mono">FSEvents</code> / <code class="mono">fanotify</code> live watchers yet, and release installers are currently unsigned.
+        </div>
+      </div>
+    </section>
+
+    <section id="syntax">
+      <div class="container">
+        <h2>Query Reference</h2>
+        <p class="section-desc">Combine terms cleanly in the search bar or through <code class="mono">anything-cli</code>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Expression</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code class="mono">report|invoice !draft (2025|2026)</code></td>
+                <td>Boolean AND (space), OR (<code class="mono">|</code>), NOT (<code class="mono">!</code>), and parentheses grouping</td>
+              </tr>
+              <tr>
+                <td><code class="mono">ext:rs;toml;md</code></td>
+                <td>Case-insensitive extension hash filter</td>
+              </tr>
+              <tr>
+                <td><code class="mono">size:&gt;50mb</code> / <code class="mono">size:&lt;4kb</code></td>
+                <td>Compare byte size (<code class="mono">b</code>, <code class="mono">kb</code>, <code class="mono">mb</code>, <code class="mono">gb</code>, <code class="mono">tb</code>)</td>
+              </tr>
+              <tr>
+                <td><code class="mono">dm:today</code> / <code class="mono">dm:&gt;=2026-01-01</code></td>
+                <td>Modified date filter (<code class="mono">today</code>, <code class="mono">yesterday</code>, <code class="mono">thisweek</code>, ISO dates)</td>
+              </tr>
+              <tr>
+                <td><code class="mono">path:src\crates</code> / <code class="mono">file:</code> / <code class="mono">dir:</code></td>
+                <td>Match parent path substring or constrain to files / directories</td>
+              </tr>
+              <tr>
+                <td><code class="mono">fuzzy:srchidx</code> / <code class="mono">regex:^lib_.*\.rs$</code></td>
+                <td>Fuzzy scoring via <code class="mono">nucleo-matcher</code> or full regular expression match</td>
+              </tr>
+              <tr>
+                <td><code class="mono">content:"TODO"</code></td>
+                <td>Stream file contents with <code class="mono">memchr</code> (up to 32 MB/file; skips cloud placeholders)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads">
+      <div class="container">
+        <h2>Downloads &amp; Build</h2>
+        <p class="section-desc">
+          Every tagged push to <code class="mono">main</code> runs cross-platform CI across Windows, macOS, and Linux, publishes setup installers and portable archives, and attaches <code class="mono">SHA256SUMS.txt</code>.
+        </p>
+        <div class="table-wrap" style="margin-bottom: 20px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Operating System</th>
+                <th>Setup / Package</th>
+                <th>Portable Bundle</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Windows (x64)</strong></td>
+                <td><code class="mono">Anything-&lt;ver&gt;-win64-setup.exe</code></td>
+                <td><code class="mono">Anything-&lt;ver&gt;-win64-portable.zip</code></td>
+              </tr>
+              <tr>
+                <td><strong>macOS</strong></td>
+                <td><code class="mono">Anything-&lt;ver&gt;-macos-&lt;arch&gt;.dmg</code> / <code class="mono">.pkg</code></td>
+                <td><code class="mono">Anything-&lt;ver&gt;-macos-&lt;arch&gt;-portable.tar.gz</code> / <code class="mono">.zip</code></td>
+              </tr>
+              <tr>
+                <td><strong>Linux</strong></td>
+                <td><code class="mono">anything_&lt;ver&gt;_amd64.deb</code></td>
+                <td><code class="mono">anything-&lt;ver&gt;-linux-x86_64.tar.gz</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <pre><code>git clone https://github.com/HrshD1eux/anything.git
+cd anything
+cargo build --release --workspace
+cargo test --workspace</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Anything — Open-source under the <a href="https://github.com/HrshD1eux/anything/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></div>
+      <div>
+        <a href="https://github.com/HrshD1eux/anything/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
+        &nbsp;·&nbsp;
+        <a href="https://github.com/HrshD1eux/anything/releases" target="_blank" rel="noopener">Releases</a>
+        &nbsp;·&nbsp;
+        <a href="https://github.com/HrshD1eux/anything/issues" target="_blank" rel="noopener">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const tabs = document.querySelectorAll('.tab-btn');
+    const shots = document.querySelectorAll('.shot-frame img');
+    tabs.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-shot');
+        tabs.forEach((b) => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+        shots.forEach((img) => {
+          img.hidden = img.id !== target;
+        });
+      });
+    });
+  </script>
+</body>
+</html>

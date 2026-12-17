@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
-use egui_extras::{Column, Size, StripBuilder, TableBuilder};
+use egui_extras::{Column, TableBuilder};
 use sf_core::{format_size, format_unix_secs, SearchIndex};
 use sf_ipc::{
     connect_and_send, IpcDiskUsageEntry, IpcDupeMode, IpcDuplicateGroup, IpcRequest, IpcResponse,
@@ -323,9 +323,22 @@ struct SearchApp {
     search_widget_id: Option<egui::Id>,
 }
 
+struct LaunchOptions {
+    initial_query: Option<String>,
+    initial_view: AppView,
+    theme_override: Option<ThemeKind>,
+}
+
 impl SearchApp {
-    fn new(cc: &eframe::CreationContext<'_>, local_index: Option<Arc<SearchIndex>>) -> Self {
-        let config = AppConfig::load();
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        local_index: Option<Arc<SearchIndex>>,
+        launch: LaunchOptions,
+    ) -> Self {
+        let mut config = AppConfig::load();
+        if let Some(t) = launch.theme_override {
+            config.theme = t;
+        }
         install_fonts(&cc.egui_ctx);
         let pal = apply_theme(&cc.egui_ctx, config.theme);
 
@@ -382,8 +395,8 @@ impl SearchApp {
         let mut app = Self {
             config,
             pal,
-            view: AppView::Search,
-            query: String::new(),
+            view: launch.initial_view,
+            query: launch.initial_query.unwrap_or_default(),
             type_filter: TypeFilter::All,
             active_custom_filter: None,
             fuzzy_mode: false,
@@ -445,7 +458,14 @@ impl SearchApp {
             search_has_focus: true,
             search_widget_id: None,
         };
-        app.dispatch_fetch(0);
+        match app.view {
+            AppView::Search => {
+                app.select_single_row(Some(0));
+                app.dispatch_fetch(0);
+            }
+            AppView::DiskUsage => app.dispatch_disk_usage(None),
+            AppView::Duplicates => app.dispatch_duplicates(),
+        }
         app
     }
 
@@ -1186,14 +1206,14 @@ impl SearchApp {
             });
     }
 
-    fn render_search_input(&mut self, ui: &mut egui::Ui) {
+    fn render_search_input(&mut self, ui: &mut egui::Ui, box_w: f32) {
         let p = self.pal;
         let border_col = if self.search_has_focus {
             p.accent_blue
         } else {
             p.border_input
         };
-        let box_w = ui.available_width().max(120.0);
+        let frame_w = box_w.max(120.0);
         egui::Frame::NONE
             .fill(p.bg_surface)
             .corner_radius(CornerRadius::same(7))
@@ -1203,7 +1223,7 @@ impl SearchApp {
             ))
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
-                ui.set_width((box_w - 20.0).max(100.0));
+                ui.set_width((frame_w - 20.0).max(100.0));
                 ui.horizontal(|ui| {
                     paint_search_icon(
                         ui,
@@ -1214,7 +1234,7 @@ impl SearchApp {
                         },
                     );
                     let clear_reserve = if self.query.is_empty() { 4.0 } else { 44.0 };
-                    let edit_w = (ui.available_width() - clear_reserve).max(60.0);
+                    let edit_w = ((frame_w - 44.0) - clear_reserve).max(60.0);
                     let edit = egui::TextEdit::singleline(&mut self.query)
                         .frame(false)
                         .desired_width(edit_w)
@@ -1312,31 +1332,22 @@ impl SearchApp {
                 // Row 1: Responsive top bar (Nav | Search Input | Options Help Index)
                 let avail_w = ui.available_width();
                 if avail_w >= 760.0 {
-                    StripBuilder::new(ui)
-                        .size(Size::exact(224.0))
-                        .size(Size::remainder().at_least(160.0))
-                        .size(Size::exact(190.0))
-                        .horizontal(|mut strip| {
-                            strip.cell(|ui| {
-                                ui.centered_and_justified(|ui| {
-                                    self.render_nav_pills(ui);
-                                });
-                            });
-                            strip.cell(|ui| {
-                                ui.add_space(6.0);
-                                self.render_search_input(ui);
-                            });
-                            strip.cell(|ui| {
-                                self.render_header_system_buttons(ui);
-                            });
-                        });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        self.render_nav_pills(ui);
+                        let right_reserve = 190.0;
+                        let search_w = (ui.available_width() - right_reserve - 8.0).max(160.0);
+                        self.render_search_input(ui, search_w);
+                        self.render_header_system_buttons(ui);
+                    });
                 } else {
                     ui.horizontal(|ui| {
                         self.render_nav_pills(ui);
                         self.render_header_system_buttons(ui);
                     });
                     ui.add_space(6.0);
-                    self.render_search_input(ui);
+                    let full_w = ui.available_width();
+                    self.render_search_input(ui, full_w);
                 }
 
                 // Row 2: Search modes & workspace utilities (single wrapped row, no overlaps)
@@ -3422,6 +3433,27 @@ impl SearchApp {
                                     ui.end_row();
                                 }
                             });
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("About & License").strong().size(13.0));
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Anything v{} — Open-source under the MIT License",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(11.5)
+                            .color(p.text_primary),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Copyright (c) 2026 Anything Contributors. Provided \"as is\", without warranty of any kind.",
+                            )
+                            .size(11.0)
+                            .color(p.text_muted),
+                        );
                     });
                 });
             if !open {
@@ -4092,9 +4124,24 @@ fn main() -> eframe::Result<()> {
 
     let mut args = std::env::args().skip(1);
     let mut walk_path: Option<PathBuf> = None;
+    let mut initial_query: Option<String> = None;
+    let mut initial_view = AppView::Search;
+    let mut theme_override: Option<ThemeKind> = None;
     while let Some(arg) = args.next() {
-        if arg == "--walk" {
-            walk_path = args.next().map(PathBuf::from);
+        match arg.as_str() {
+            "--walk" => walk_path = args.next().map(PathBuf::from),
+            "--query" => initial_query = args.next(),
+            "--theme" => theme_override = args.next().map(|s| ThemeKind::from_str_lossy(&s)),
+            "--view" => {
+                if let Some(v) = args.next() {
+                    initial_view = match v.trim().to_ascii_lowercase().as_str() {
+                        "disk" | "disk-usage" | "diskusage" => AppView::DiskUsage,
+                        "dupes" | "duplicates" => AppView::Duplicates,
+                        _ => AppView::Search,
+                    };
+                }
+            }
+            _ => {}
         }
     }
 
@@ -4113,9 +4160,15 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let launch = LaunchOptions {
+        initial_query,
+        initial_view,
+        theme_override,
+    };
+
     eframe::run_native(
         "Anything",
         options,
-        Box::new(|cc| Ok(Box::new(SearchApp::new(cc, local_index)))),
+        Box::new(move |cc| Ok(Box::new(SearchApp::new(cc, local_index, launch)))),
     )
 }

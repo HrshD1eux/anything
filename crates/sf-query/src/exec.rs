@@ -23,6 +23,7 @@ pub const MAX_DISPLAY_HITS: usize = 50_000;
 /// Returns `true` if `path` is a cloud-only placeholder / offline file whose read could trigger
 /// unwanted OneDrive/iCloud/network hydration downloads.
 #[inline]
+#[cfg_attr(not(windows), allow(unused_variables))]
 pub fn is_cloud_placeholder(path: &Path) -> bool {
     #[cfg(windows)]
     {

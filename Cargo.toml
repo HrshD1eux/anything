@@ -14,7 +14,6 @@ members = [
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-authors = ["Anything Contributors"]
 
 [workspace.dependencies]
 sf-core = { path = "crates/sf-core" }
@@ -26,7 +25,7 @@ anyhow = "1.0"
 bincode = "1.3"
 blake3 = "1.5"
 clap = { version = "4.5", features = ["derive"] }
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 egui_extras = "0.31"
 libc = "0.2"
 memchr = "2.7"

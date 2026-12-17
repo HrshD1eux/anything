@@ -111,6 +111,7 @@ DMG_SRC="$STAGE_DIR/dmg-root"
 mkdir -p "$DMG_SRC"
 cp -R "$APP_DIR" "$DMG_SRC/Anything.app"
 cp "README.md" "$DMG_SRC/README.md"
+cp "LICENSE" "$DMG_SRC/LICENSE"
 ln -s /Applications "$DMG_SRC/Applications"
 
 DMG_OUT="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}.dmg"
@@ -133,5 +134,24 @@ pkgbuild \
   --install-location "/" \
   "$PKG_OUT"
 
+# Create portable .tar.gz + .zip bundle
+PORT_DIR="$STAGE_DIR/Anything-${VERSION}-macos-${ARCH}-portable"
+rm -rf "$PORT_DIR"
+mkdir -p "$PORT_DIR"
+cp -R "$APP_DIR" "$PORT_DIR/Anything.app"
+cp "target/release/anything" "$PORT_DIR/anything"
+cp "target/release/anything-service" "$PORT_DIR/anything-service"
+cp "target/release/anything-cli" "$PORT_DIR/anything-cli"
+cp "README.md" "$PORT_DIR/README.md"
+cp "LICENSE" "$PORT_DIR/LICENSE"
+
+PORT_TGZ="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}-portable.tar.gz"
+rm -f "$PORT_TGZ"
+tar -C "$STAGE_DIR" -czf "$PORT_TGZ" "Anything-${VERSION}-macos-${ARCH}-portable"
+
+PORT_ZIP="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}-portable.zip"
+rm -f "$PORT_ZIP"
+(cd "$STAGE_DIR" && ditto -c -k --sequesterRsrc --keepParent "Anything-${VERSION}-macos-${ARCH}-portable" "../../$PORT_ZIP")
+
 echo "Created macOS artifacts:"
-ls -lh "$DMG_OUT" "$PKG_OUT"
+ls -lh "$DMG_OUT" "$PKG_OUT" "$PORT_TGZ" "$PORT_ZIP"

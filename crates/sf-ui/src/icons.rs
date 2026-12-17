@@ -219,16 +219,16 @@ pub fn paint_typed_entry_icon(ui: &mut egui::Ui, name: &str, is_dir: bool) {
             p.rect_stroke(
                 page,
                 CornerRadius::same(2),
-                Stroke::new(1.0, Color32::from_rgb(148, 163, 184)),
+                Stroke::new(1.0_f32, Color32::from_rgb(148, 163, 184)),
                 egui::StrokeKind::Inside,
             );
-            for dy in [4.5, 7.5, 10.5] {
+            for dy in [4.5_f32, 7.5_f32, 10.5_f32] {
                 p.line_segment(
                     [
                         Pos2::new(page.left() + 2.5, page.top() + dy),
                         Pos2::new(page.right() - 2.5, page.top() + dy),
                     ],
-                    Stroke::new(1.0, Color32::from_rgb(165, 175, 188)),
+                    Stroke::new(1.0_f32, Color32::from_rgb(165, 175, 188)),
                 );
             }
         }

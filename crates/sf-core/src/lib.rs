@@ -45,12 +45,18 @@ mod tests {
         let file = idx.insert_entry(vol, Some(11), users, "Notes.txt", 4096, 2000, 0);
 
         assert_eq!(idx.parent_path(file), "C:\\Users");
-        assert_eq!(idx.full_path(file).to_string_lossy(), "C:\\Users\\Notes.txt");
+        assert_eq!(
+            idx.full_path(file),
+            std::path::PathBuf::from("C:\\Users").join("Notes.txt")
+        );
         assert_eq!(idx.live_count, 3);
 
         idx.rename_entry(file, root, "Renamed.MD");
         assert_eq!(idx.parent_path(file), "C:\\");
-        assert_eq!(idx.full_path(file).to_string_lossy(), "C:\\Renamed.MD");
+        assert_eq!(
+            idx.full_path(file),
+            std::path::PathBuf::from("C:\\").join("Renamed.MD")
+        );
         assert_eq!(idx.ext_hashes[file as usize], hash_ext_str("md"));
 
         idx.remove_by_frn(vol, 11);

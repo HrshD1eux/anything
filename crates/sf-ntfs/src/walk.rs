@@ -10,6 +10,8 @@ use rustc_hash::FxHashMap;
 use sf_core::{SearchIndex, VolumeInfo, FLAG_DIR, NO_PARENT};
 #[cfg(windows)]
 use tracing::{debug, warn};
+#[cfg(not(windows))]
+use tracing::debug;
 #[cfg(windows)]
 use windows::core::PCWSTR;
 #[cfg(windows)]
@@ -154,6 +156,7 @@ pub fn index_directory_walk_with_id(
         }
     }
 
+    debug!(root = %root_label, entries = count, "directory walk indexed");
     Ok((
         ScanStats {
             volume: root_label,
