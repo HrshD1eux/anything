@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Anything</title>
+  <link rel="icon" href="favicon.ico?v=2" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png?v=2">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="index.html">
+        <img class="brand-icon" src="assets/icon.png" alt="Anything icon" width="26" height="26">
+        <span>Anything</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html">Home</a>
+        <a href="terms.html">Terms</a>
+        <a href="legal.html">Legal &amp; Security</a>
+        <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="legal-wrap">
+    <h1>Privacy Policy</h1>
+    <div class="legal-meta">Effective Date: December 17, 2026 · App ID: <code class="mono">com.hrshd1eux.anything</code> · Owner: HrshD1eux</div>
+
+    <h2>1. Desktop Application Data Processing (100% Local)</h2>
+    <p>Anything runs completely locally on your computer. All filesystem indexing (<code class="mono">$MFT</code>, USN Change Journal, directory walking), search queries, disk-usage calculations, and <code class="mono">BLAKE3</code> duplicate checks occur solely on your device.</p>
+    <ul>
+      <li><strong>No telemetry or analytics:</strong> The desktop application (<code class="mono">anything</code>), background service (<code class="mono">anything-service</code>), and CLI (<code class="mono">anything-cli</code>) do not phone home, upload search queries, or transmit file metadata.</li>
+      <li><strong>Local storage only:</strong> Configuration (<code class="mono">config.ini</code>) and snapshot caches (<code class="mono">index.bin</code>) stay inside your local OS profile/data directory and never leave your machine unless you manually export results.</li>
+      <li><strong>Cloud placeholders:</strong> Anything checks file attributes (<code class="mono">FILE_ATTRIBUTE_OFFLINE</code>, <code class="mono">FILE_ATTRIBUTE_RECALL_ON_OPEN</code>, <code class="mono">FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS</code>) to avoid triggering unwanted downloads from OneDrive, iCloud, or network placeholders.</li>
+    </ul>
+
+    <h2>2. Website &amp; Direct Downloads</h2>
+    <p>This documentation website is statically hosted via GitHub Pages (<code class="mono">hrshd1eux.github.io</code>) and sets no advertising cookies or third-party tracking scripts.</p>
+    <p>When you load the download picker or run our CLI installer scripts, your browser or shell makes standard HTTPS requests to <code class="mono">api.github.com</code> and <code class="mono">github.com</code> to fetch release metadata and binary files directly from GitHub, governed by GitHub's own Privacy Statement.</p>
+
+    <h2>3. Contact</h2>
+    <p>For privacy questions or reports, contact <a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>.</p>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Copyright &copy; 2026 HrshD1eux. All rights reserved. · GNU GPLv3</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Use</a>
+        <a href="legal.html">Legal &amp; Security</a>
+        <a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -23,7 +23,7 @@
         <a href="#screenshots">Screenshots</a>
         <a href="#benchmarks">Benchmarks</a>
         <a href="#syntax">Query Syntax</a>
-        <a href="#downloads">Downloads</a>
+        <button type="button" class="nav-dl" data-open-dl>Download</button>
         <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
@@ -37,9 +37,9 @@
           Anything indexes local NTFS volumes directly from the raw <code class="mono">$MFT</code> and tracks live changes through the USN Journal, paired with a Structure-of-Arrays (SoA) query engine, fuzzy matching, and <code class="mono">BLAKE3</code> duplicate verification.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/HrshD1eux/anything/releases/latest" target="_blank" rel="noopener">Download Latest Release</a>
+          <button type="button" class="btn btn-primary" data-open-dl>Download Latest Release</button>
+          <a class="btn" href="#downloads">CLI Installers</a>
           <a class="btn" href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">View Source on GitHub</a>
-          <a class="btn" href="#benchmarks">Read Real Benchmarks</a>
         </div>
 
         <div class="facts">
@@ -56,8 +56,8 @@
             <div class="fact-lbl">Live USN Journal &amp; ReadDirectoryChangesW</div>
           </div>
           <div class="fact">
-            <div class="fact-val">MIT License</div>
-            <div class="fact-lbl">Setup installers &amp; portable builds for 3 OSes</div>
+            <div class="fact-val">GNU GPLv3</div>
+            <div class="fact-lbl">Signed installers &amp; portables for 3 OSes</div>
           </div>
         </div>
       </div>
@@ -172,7 +172,7 @@
 
         <div class="note-box">
           <strong>Honest Limitations:</strong>
-          Memory usage at ~6 million objects is roughly <strong>550–750 MB RAM</strong> (roughly 2x classic Win32-only C search tools) because the arena retains original UTF-8 strings, lowercased lookup buffers, and parent-child disk-usage adjacency. Raw <code class="mono">$MFT</code> / USN acceleration is Windows-specific; macOS and Linux builds use recursive directory walking (<code class="mono">--walk</code> or background daemon) without <code class="mono">FSEvents</code> / <code class="mono">fanotify</code> live watchers yet, and release installers are currently unsigned.
+          Memory usage at ~6 million objects is roughly <strong>550–750 MB RAM</strong> (roughly 2x classic Win32-only C search tools) because the arena retains original UTF-8 strings, lowercased lookup buffers, and parent-child disk-usage adjacency. Raw <code class="mono">$MFT</code> / USN acceleration is Windows-specific; macOS and Linux builds use recursive directory walking (<code class="mono">--walk</code> or background daemon) without <code class="mono">FSEvents</code> / <code class="mono">fanotify</code> live watchers yet, and release binaries currently carry a self-issued code signing certificate (not a commercial EV/Developer ID cert).
         </div>
       </div>
     </section>
@@ -226,38 +226,14 @@
 
     <section id="downloads">
       <div class="container">
-        <h2>Downloads &amp; Build</h2>
+        <h2>Direct Downloads &amp; Free CLI Installers</h2>
         <p class="section-desc">
-          Every tagged push to <code class="mono">main</code> runs cross-platform CI across Windows, macOS, and Linux, publishes setup installers and portable archives, and attaches <code class="mono">SHA256SUMS.txt</code>.
+          Select your operating system to download the setup package or portable bundle directly (<span class="js-rel-tag mono">v0.3.0</span>), or install from the terminal.
         </p>
-        <div class="table-wrap" style="margin-bottom: 20px;">
-          <table>
-            <thead>
-              <tr>
-                <th>Operating System</th>
-                <th>Setup / Package</th>
-                <th>Portable Bundle</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Windows (x64)</strong></td>
-                <td><code class="mono">Anything-&lt;ver&gt;-win64-setup.exe</code></td>
-                <td><code class="mono">Anything-&lt;ver&gt;-win64-portable.zip</code></td>
-              </tr>
-              <tr>
-                <td><strong>macOS</strong></td>
-                <td><code class="mono">Anything-&lt;ver&gt;-macos-&lt;arch&gt;.dmg</code> / <code class="mono">.pkg</code></td>
-                <td><code class="mono">Anything-&lt;ver&gt;-macos-&lt;arch&gt;-portable.tar.gz</code> / <code class="mono">.zip</code></td>
-              </tr>
-              <tr>
-                <td><strong>Linux</strong></td>
-                <td><code class="mono">anything_&lt;ver&gt;_amd64.deb</code></td>
-                <td><code class="mono">anything-&lt;ver&gt;-linux-x86_64.tar.gz</code></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+
+        <div class="dl-panel" data-dl-root="inline"></div>
+
+        <h3 style="margin: 28px 0 10px; font-size: 16px;">Build from Source</h3>
         <pre><code>git clone https://github.com/HrshD1eux/anything.git
 cd anything
 cargo build --release --workspace
@@ -266,30 +242,208 @@ cargo test --workspace</code></pre>
     </section>
   </main>
 
+  <div id="dl-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="dl-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="dl-modal-title">Download Anything (<span class="js-rel-tag mono">v0.3.0</span>)</h3>
+        <button type="button" class="modal-close" id="dl-modal-close">Close</button>
+      </div>
+      <p style="margin: 0 0 14px; font-size: 14px; color: var(--text-secondary);">
+        Choose your operating system below for direct installer or portable downloads — no external redirect required.
+      </p>
+      <div data-dl-root="modal"></div>
+    </div>
+  </div>
+
   <footer>
     <div class="container footer-inner">
-      <div>Anything — Open-source under the <a href="https://github.com/HrshD1eux/anything/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></div>
       <div>
+        <strong>Anything</strong> (`com.hrshd1eux.anything`) · Copyright &copy; 2026 HrshD1eux. All rights reserved. ·
+        <a href="https://github.com/HrshD1eux/anything/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPLv3</a>
+      </div>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Use</a>
+        <a href="legal.html">Legal &amp; Security</a>
+        <a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>
         <a href="https://github.com/HrshD1eux/anything/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
-        &nbsp;·&nbsp;
-        <a href="https://github.com/HrshD1eux/anything/releases" target="_blank" rel="noopener">Releases</a>
-        &nbsp;·&nbsp;
-        <a href="https://github.com/HrshD1eux/anything/issues" target="_blank" rel="noopener">Issues</a>
       </div>
     </div>
   </footer>
 
   <script>
-    const tabs = document.querySelectorAll('.tab-btn');
+    // Screenshot switcher
+    const shotTabs = document.querySelectorAll('[data-shot]');
     const shots = document.querySelectorAll('.shot-frame img');
-    tabs.forEach((btn) => {
+    shotTabs.forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = btn.getAttribute('data-shot');
-        tabs.forEach((b) => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
-        shots.forEach((img) => {
-          img.hidden = img.id !== target;
+        shotTabs.forEach((b) => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+        shots.forEach((img) => { img.hidden = img.id !== target; });
+      });
+    });
+
+    // OS detection & Live Release Direct Downloader (zero redirect)
+    function detectOS() {
+      const ua = (navigator.userAgent || '').toLowerCase();
+      if (ua.includes('mac') || ua.includes('darwin')) return 'macos';
+      if (ua.includes('linux')) return 'linux';
+      return 'windows';
+    }
+
+    let currentTag = 'v0.3.0';
+    let currentOS = detectOS();
+
+    function buildDefaultCatalog(tag) {
+      const ver = tag.replace(/^v/, '');
+      const base = `https://github.com/HrshD1eux/anything/releases/download/${tag}`;
+      return {
+        windows: {
+          label: 'Windows (x64)',
+          files: [
+            { title: 'Windows Installer (.exe)', sub: 'Inno Setup · Installs app & NTFS service', url: `${base}/Anything-${ver}-win64-setup.exe`, name: `Anything-${ver}-win64-setup.exe` },
+            { title: 'Windows Portable (.zip)', sub: 'Extract and run anywhere · No install needed', url: `${base}/Anything-${ver}-win64-portable.zip`, name: `Anything-${ver}-win64-portable.zip` }
+          ],
+          cli: [
+            { label: 'PowerShell (Direct, installs portable + PATH)', cmd: 'irm https://hrshd1eux.github.io/anything/install.ps1 | iex' },
+            { label: 'Scoop (Free bucket in this repo)', cmd: 'scoop bucket add anything https://github.com/HrshD1eux/anything && scoop install anything' },
+            { label: 'Winget (Local manifest from cloned repo)', cmd: 'winget install -m packaging/winget/HrshD1eux.Anything/' }
+          ]
+        },
+        macos: {
+          label: 'macOS (Apple Silicon)',
+          files: [
+            { title: 'macOS Disk Image (.dmg)', sub: 'Drag Anything.app to Applications', url: `${base}/Anything-${ver}-macos-arm64.dmg`, name: `Anything-${ver}-macos-arm64.dmg` },
+            { title: 'macOS Installer (.pkg)', sub: 'Installs Anything.app + CLI & service binaries', url: `${base}/Anything-${ver}-macos-arm64.pkg`, name: `Anything-${ver}-macos-arm64.pkg` },
+            { title: 'macOS Portable (.tar.gz)', sub: 'Standalone binaries + app bundle', url: `${base}/Anything-${ver}-macos-arm64-portable.tar.gz`, name: `Anything-${ver}-macos-arm64-portable.tar.gz` },
+            { title: 'macOS Portable (.zip)', sub: 'ZIP archive for Finder extraction', url: `${base}/Anything-${ver}-macos-arm64-portable.zip`, name: `Anything-${ver}-macos-arm64-portable.zip` }
+          ],
+          cli: [
+            { label: 'Shell (Direct curl installer)', cmd: 'curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash' },
+            { label: 'Homebrew Cask (Free tap in this repo)', cmd: 'brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything' }
+          ]
+        },
+        linux: {
+          label: 'Linux (x86_64)',
+          files: [
+            { title: 'Debian / Ubuntu (.deb)', sub: 'Includes .desktop entry, icon & systemd user unit', url: `${base}/anything_${ver}_amd64.deb`, name: `anything_${ver}_amd64.deb` },
+            { title: 'Linux Portable (.tar.gz)', sub: 'Works on any distro · includes install.sh', url: `${base}/anything-${ver}-linux-x86_64.tar.gz`, name: `anything-${ver}-linux-x86_64.tar.gz` }
+          ],
+          cli: [
+            { label: 'Shell (Direct curl installer)', cmd: 'curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash' },
+            { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything sf-ui sf-service sf-cli' }
+          ]
+        }
+      };
+    }
+
+    let catalog = buildDefaultCatalog(currentTag);
+
+    function formatBytes(b) {
+      if (!b) return '';
+      return ` · ${(b / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function renderDownloadWidgets() {
+      document.querySelectorAll('.js-rel-tag').forEach((el) => { el.textContent = currentTag; });
+      const base = `https://github.com/HrshD1eux/anything/releases/download/${currentTag}`;
+      const osData = catalog[currentOS];
+
+      document.querySelectorAll('[data-dl-root]').forEach((root) => {
+        const cardsHtml = osData.files.map((f) => `
+          <div class="dl-card">
+            <div>
+              <div class="dl-title">${f.title}</div>
+              <div class="dl-sub">${f.sub}${f.size ? formatBytes(f.size) : ''}</div>
+            </div>
+            <a class="btn btn-primary btn-sm" href="${f.url}" download="${f.name}">Direct Download</a>
+          </div>
+        `).join('');
+
+        const cliHtml = osData.cli.map((c, idx) => `
+          <div class="cli-box">
+            <div style="font-size:12.5px;font-weight:600;color:var(--text-secondary);">${c.label}</div>
+            <div class="cli-row">
+              <code>${c.cmd}</code>
+              <button type="button" class="btn btn-sm js-copy-cli" data-cmd-idx="${idx}">Copy</button>
+            </div>
+          </div>
+        `).join('');
+
+        root.innerHTML = `
+          <div class="tab-bar" role="tablist" aria-label="Operating system">
+            <button type="button" class="tab-btn" role="tab" aria-selected="${currentOS === 'windows'}" data-os="windows">Windows (x64)</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="${currentOS === 'macos'}" data-os="macos">macOS</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="${currentOS === 'linux'}" data-os="linux">Linux (x86_64)</button>
+          </div>
+          <div class="dl-cards">${cardsHtml}</div>
+          ${cliHtml}
+          <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;color:var(--text-muted);">
+            <a href="${base}/SHA256SUMS.txt" download="SHA256SUMS.txt">Download SHA256SUMS.txt</a>
+            <a href="${base}/SHA256SUMS.txt.sig" download="SHA256SUMS.txt.sig">Download SHA256SUMS.txt.sig</a>
+            <a href="${base}/signing-pub.pem" download="signing-pub.pem">Download signing-pub.pem</a>
+          </div>
+        `;
+
+        root.querySelectorAll('[data-os]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            currentOS = btn.getAttribute('data-os');
+            renderDownloadWidgets();
+          });
+        });
+
+        root.querySelectorAll('.js-copy-cli').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const cmd = osData.cli[Number(btn.getAttribute('data-cmd-idx'))].cmd;
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(cmd);
+              btn.textContent = 'Copied';
+              setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+            }
+          });
         });
       });
+    }
+
+    renderDownloadWidgets();
+
+    // Hydrate exact asset URLs and file sizes from latest GitHub Release without redirecting
+    fetch('https://api.github.com/repos/HrshD1eux/anything/releases/latest')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rel) => {
+        if (!rel || !rel.tag_name) return;
+        currentTag = rel.tag_name;
+        const fresh = buildDefaultCatalog(currentTag);
+        const byName = Object.fromEntries((rel.assets || []).map((a) => [a.name, a]));
+        ['windows', 'macos', 'linux'].forEach((os) => {
+          fresh[os].files.forEach((f) => {
+            const match = byName[f.name];
+            if (match) {
+              f.url = match.browser_download_url;
+              f.size = match.size;
+            }
+          });
+        });
+        catalog = fresh;
+        renderDownloadWidgets();
+      })
+      .catch(() => {});
+
+    // Modal open/close controls
+    const modal = document.getElementById('dl-modal');
+    const closeBtn = document.getElementById('dl-modal-close');
+    document.querySelectorAll('[data-open-dl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        renderDownloadWidgets();
+        modal.hidden = false;
+      });
+    });
+    closeBtn.addEventListener('click', () => { modal.hidden = true; });
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.hidden = true;
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !modal.hidden) modal.hidden = true;
     });
   </script>
 </body>

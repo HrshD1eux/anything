@@ -69,7 +69,7 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
-Maintainer: HrshD1eux <https://github.com/HrshD1eux/anything>
+Maintainer: HrshD1eux <hrshd1eux@proton.me>
 Homepage: https://hrshd1eux.github.io/anything/
 Description: Fast desktop file search, disk usage analyzer, and duplicate finder (${APP_ID})
  Anything provides instant local file indexing, search, folder disk-usage analysis,

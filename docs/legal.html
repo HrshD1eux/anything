@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Legal, Signing &amp; Open Source Notices — Anything</title>
+  <link rel="icon" href="favicon.ico?v=2" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png?v=2">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="index.html">
+        <img class="brand-icon" src="assets/icon.png" alt="Anything icon" width="26" height="26">
+        <span>Anything</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html">Home</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="legal-wrap">
+    <h1>Legal, Signing &amp; Open-Source Notices</h1>
+    <div class="legal-meta">Copyright &copy; 2026 HrshD1eux. All rights reserved. · App ID: <code class="mono">com.hrshd1eux.anything</code></div>
+
+    <h2>1. Copyright &amp; Licensing</h2>
+    <p><strong>Anything</strong> is authored and maintained by <strong>HrshD1eux</strong> (<a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>) and distributed under the <a href="https://github.com/HrshD1eux/anything/blob/main/LICENSE" target="_blank" rel="noopener">GNU General Public License v3.0 (GPL-3.0)</a>.</p>
+
+    <h2>2. Binary Signing &amp; Integrity Verification</h2>
+    <p>Every automated release attaches cryptographic checksums and signatures:</p>
+    <ul>
+      <li><strong>Manifest Signature:</strong> <code class="mono">SHA256SUMS.txt</code> and <code class="mono">SHA256SUMS.txt.sig</code> signed with the project's RSA-4096 key, verifiable with <code class="mono">signing-pub.pem</code>:</li>
+    </ul>
+    <pre><code>sha256sum -c SHA256SUMS.txt
+openssl dgst -sha256 -verify signing-pub.pem -signature SHA256SUMS.txt.sig SHA256SUMS.txt</code></pre>
+    <p style="margin-top:12px;">Windows executables (<code class="mono">anything.exe</code>, <code class="mono">anything-service.exe</code>, <code class="mono">anything-cli.exe</code>, and setup installers) carry SHA-256 Authenticode signatures under <code class="mono">CN=com.hrshd1eux.anything, O=HrshD1eux</code>. Because this project currently uses a self-issued certificate rather than a commercial OV/EV CA or Apple Developer ID certificate, Windows SmartScreen and macOS Gatekeeper may display an unknown-publisher prompt until verified locally.</p>
+
+    <h2>3. Third-Party Open-Source Dependencies</h2>
+    <p>Anything builds upon open-source Rust crates (including <code class="mono">eframe</code>/<code class="mono">egui</code>, <code class="mono">blake3</code>, <code class="mono">nucleo-matcher</code>, <code class="mono">memchr</code>, <code class="mono">rayon</code>, <code class="mono">regex</code>, <code class="mono">rkyv</code>, <code class="mono">windows-rs</code>, and <code class="mono">clap</code>) licensed under their respective MIT / Apache-2.0 compatible licenses.</p>
+
+    <h2>4. Legal Contact</h2>
+    <p>For DMCA, security disclosures, or legal notices, email <a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>.</p>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Copyright &copy; 2026 HrshD1eux. All rights reserved. · GNU GPLv3</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Use</a>
+        <a href="legal.html">Legal &amp; Security</a>
+        <a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

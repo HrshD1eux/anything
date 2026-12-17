@@ -3442,7 +3442,7 @@ impl SearchApp {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "Anything v{} ({}) — Open-source under the MIT License",
+                                "Anything v{} ({}) — GNU GPLv3",
                                 env!("CARGO_PKG_VERSION"),
                                 APP_ID,
                             ))
@@ -3451,7 +3451,7 @@ impl SearchApp {
                         );
                         ui.label(
                             egui::RichText::new(
-                                "Copyright (c) 2026 Anything Contributors. Provided \"as is\", without warranty of any kind.",
+                                "Copyright (C) 2026 HrshD1eux <hrshd1eux@proton.me>. All rights reserved. Licensed under GNU GPL v3.0.",
                             )
                             .size(11.0)
                             .color(p.text_muted),

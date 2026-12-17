@@ -2,7 +2,7 @@
 
 Fast, open-source desktop file search, disk-usage analyzer, and duplicate finder written in Rust — inspired by classic instant NTFS desktop search utilities while adding integrated folder size analysis, content search, fuzzy matching, and `BLAKE3` duplicate verification.
 
-**[Website & Downloads](https://hrshd1eux.github.io/anything/)** · **[GitHub Releases](https://github.com/HrshD1eux/anything/releases)** · **[Contributing](CONTRIBUTING.md)** · **[MIT License](LICENSE)**
+**[Website & Direct Downloads](https://hrshd1eux.github.io/anything/)** · **[Privacy Policy](https://hrshd1eux.github.io/anything/privacy.html)** · **[Terms](https://hrshd1eux.github.io/anything/terms.html)** · **[Contributing](CONTRIBUTING.md)** · **[GPLv3 License](LICENSE)** · **Contact: [hrshd1eux@proton.me](mailto:hrshd1eux@proton.me)**
 
 ---
 
@@ -69,9 +69,37 @@ All timings below were directly measured on Windows 11 hardware (`A:`, `C:`, `F:
 
 ---
 
-## Installation & Running
+## Installation & Free CLI Installers
 
-Download installers or portable archives from **[GitHub Releases](https://github.com/HrshD1eux/anything/releases)**:
+Use the **in-page OS download selector** on **[hrshd1eux.github.io/anything](https://hrshd1eux.github.io/anything/)** (select Windows, macOS, or Linux for direct downloads without redirection), or install from your terminal:
+
+### Free Direct CLI Installers (Work Immediately)
+
+- **Windows (PowerShell — downloads portable release, verifies SHA-256, adds to user `PATH`):**
+  ```powershell
+  irm https://hrshd1eux.github.io/anything/install.ps1 | iex
+  ```
+- **Windows (Scoop — free bucket hosted directly in this repo):**
+  ```powershell
+  scoop bucket add anything https://github.com/HrshD1eux/anything
+  scoop install anything
+  ```
+- **macOS & Linux (`curl | bash` — verifies SHA-256 and installs to `~/.local/bin`):**
+  ```bash
+  curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash
+  ```
+- **macOS (Homebrew Cask — free tap hosted directly in this repo):**
+  ```bash
+  brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything
+  brew install --cask anything
+  ```
+- **Cargo (Build from Git on any OS):**
+  ```bash
+  cargo install --git https://github.com/HrshD1eux/anything sf-ui sf-service sf-cli
+  ```
+- **Winget (`microsoft/winget-pkgs`):** Ready-to-submit manifests live under `packaging/winget/HrshD1eux.Anything/` (`HrshD1eux.Anything`). `winget install HrshD1eux.Anything` becomes live once submitted via PR (`wingetcreate submit packaging/winget/HrshD1eux.Anything/`); locally you can run `winget install -m packaging/winget/HrshD1eux.Anything/` when local manifests are enabled.
+
+### Manual Packages & Verification
 
 | Platform | Installer / Package | Portable Archive |
 |---|---|---|
@@ -113,8 +141,11 @@ cargo build --release --workspace
 
 ---
 
-## Contributing & License
+## Contributing, Legal & License
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for engineering invariants, testing commands, and release conventions.
 
-Licensed under the **[MIT License](LICENSE)**.
+- **License:** [GNU General Public License v3.0 (GPL-3.0)](LICENSE)
+- **Copyright:** Copyright © 2026 HrshD1eux. All rights reserved.
+- **Privacy Policy & Terms:** [Privacy Policy](https://hrshd1eux.github.io/anything/privacy.html) · [Terms of Use](https://hrshd1eux.github.io/anything/terms.html) · [Legal & Signing Notices](https://hrshd1eux.github.io/anything/legal.html)
+- **Contact:** [hrshd1eux@proton.me](mailto:hrshd1eux@proton.me)

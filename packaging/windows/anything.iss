@@ -16,9 +16,11 @@
 AppId={#AppId}
 AppName=Anything
 AppVersion={#AppVersion}
-AppPublisher=Anything Contributors
-AppPublisherURL=https://github.com/HrshD1eux/anything
+AppPublisher=HrshD1eux
+AppPublisherURL=https://hrshd1eux.github.io/anything/
 AppSupportURL=https://github.com/HrshD1eux/anything/issues
+AppContact=hrshd1eux@proton.me
+AppCopyright=Copyright (C) 2026 HrshD1eux. All rights reserved. Licensed under GNU GPLv3.
 DefaultDirName={autopf}\Anything
 DefaultGroupName=Anything
 DisableProgramGroupPage=yes

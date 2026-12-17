@@ -225,3 +225,15 @@ jobs:
           name: Anything ${{ needs.version-bump.outputs.tag }}
           body_path: RELEASE_NOTES.md
           files: release-assets/*
+
+      - name: Update Scoop, Homebrew & Winget manifests
+        run: |
+          python3 scripts/update-pkg-manifests.py "${{ needs.version-bump.outputs.tag }}" release-assets/SHA256SUMS.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+          if ! git diff --quiet bucket Casks packaging/winget; then
+            git add bucket Casks packaging/winget
+            git commit -m "chore(packages): update manifests for ${{ needs.version-bump.outputs.tag }} [skip ci]"
+            git push origin HEAD:main
+          fi
