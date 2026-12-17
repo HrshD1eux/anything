@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Anything — Fast Desktop File Search, Disk Usage & Duplicate Finder</title>
   <meta name="description" content="Open-source Rust desktop file search using raw NTFS $MFT + USN Journal indexing, folder disk-usage analysis, content search, and BLAKE3 duplicate verification.">
+  <link rel="icon" type="image/png" href="assets/icon.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="#">
-        <span class="brand-mark" aria-hidden="true">A</span>
+        <img class="brand-icon" src="assets/icon.png" alt="Anything icon" width="26" height="26">
         <span>Anything</span>
       </a>
       <nav class="nav" aria-label="Primary">
@@ -27,7 +28,6 @@
   <main>
     <div class="hero">
       <div class="container">
-        <div class="hero-meta">Open Source (MIT) · Written in Rust · Windows / macOS / Linux</div>
         <h1>Instant desktop search, folder disk usage, and duplicate verification in one tool.</h1>
         <p class="hero-sub">
           Anything indexes local NTFS volumes directly from the raw <code class="mono">$MFT</code> and tracks live changes through the USN Journal, paired with a Structure-of-Arrays (SoA) query engine, fuzzy matching, and <code class="mono">BLAKE3</code> duplicate verification.
