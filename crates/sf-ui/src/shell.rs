@@ -180,6 +180,28 @@ mod imp {
         Ok(new_path.to_string_lossy().into_owned())
     }
 
+    pub fn open_terminal_here(full_path: &str) {
+        let p = Path::new(full_path);
+        let dir = if p.is_dir() {
+            p
+        } else {
+            p.parent().unwrap_or(p)
+        };
+        let exe = to_wide("cmd.exe");
+        let dir_w = to_wide(&dir.to_string_lossy());
+        let verb = to_wide("open");
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(exe.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR(dir_w.as_ptr()),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
     /// Initiates a native Windows Shell drag-and-drop operation (`SHDoDragDrop`) on a background
     /// STA OLE thread for `full_path`.
     pub fn start_drag_drop(full_path: String) {
@@ -319,6 +341,25 @@ mod imp {
         let new_path = parent.join(trimmed);
         std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
         Ok(new_path.to_string_lossy().into_owned())
+    }
+
+    pub fn open_terminal_here(full_path: &str) {
+        let p = Path::new(full_path);
+        let dir = if p.is_dir() {
+            p
+        } else {
+            p.parent().unwrap_or(p)
+        };
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("open").args(["-a", "Terminal"]).arg(dir).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            for term in ["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
+                if Command::new(term).current_dir(dir).spawn().is_ok() {
+                    break;
+                }
+            }
+        }
     }
 
     pub fn start_drag_drop(_full_path: String) {}

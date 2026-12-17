@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
+use regex::RegexBuilder;
 use sf_core::{format_size, format_unix_secs, SearchIndex};
 use sf_ipc::{
-    connect_and_send, IpcDiskUsageEntry, IpcDupeMode, IpcDuplicateGroup, IpcRequest, IpcResponse,
-    IpcRow, IpcSearchModes, IpcSortDir, IpcSortField,
+    connect_and_send, IpcDiskUsageEntry, IpcDupeMode, IpcDuplicateGroup, IpcExportFormat,
+    IpcRequest, IpcResponse, IpcRow, IpcSearchModes, IpcSortDir, IpcSortField,
 };
 use sf_query::{
     compute_all_folder_totals, execute_query, find_duplicates, query_disk_usage, QueryOptions,
@@ -128,6 +129,21 @@ enum WorkerReq {
     SetIncludes {
         paths: Vec<String>,
     },
+    ExportQuery {
+        effective_query: String,
+        sort_field: IpcSortField,
+        sort_dir: IpcSortDir,
+        fuzzy: bool,
+        modes: IpcSearchModes,
+        excludes: Vec<String>,
+        format: IpcExportFormat,
+        output_path: String,
+    },
+    GetHttpConfig,
+    SetHttpConfig {
+        enabled: bool,
+        bind_addr: String,
+    },
 }
 
 enum WorkerResp {
@@ -165,6 +181,18 @@ enum WorkerResp {
     Includes {
         paths: Vec<String>,
         added_entries: usize,
+        error: Option<String>,
+    },
+    Exported {
+        exported_count: usize,
+        elapsed_us: u64,
+        output_path: String,
+        error: Option<String>,
+    },
+    HttpConfig {
+        enabled: bool,
+        bind_addr: String,
+        running: bool,
         error: Option<String>,
     },
 }
@@ -237,6 +265,8 @@ enum ExportFormat {
     Csv,
     Efu,
     Txt,
+    M3u8,
+    Json,
 }
 
 impl ExportFormat {
@@ -245,8 +275,41 @@ impl ExportFormat {
             ExportFormat::Csv => "csv",
             ExportFormat::Efu => "efu",
             ExportFormat::Txt => "txt",
+            ExportFormat::M3u8 => "m3u8",
+            ExportFormat::Json => "json",
         }
     }
+
+    fn to_ipc(self) -> IpcExportFormat {
+        match self {
+            ExportFormat::Csv => IpcExportFormat::Csv,
+            ExportFormat::Efu => IpcExportFormat::Efu,
+            ExportFormat::Txt => IpcExportFormat::Txt,
+            ExportFormat::M3u8 => IpcExportFormat::M3u8,
+            ExportFormat::Json => IpcExportFormat::Json,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenameCaseMode {
+    Keep,
+    Lower,
+    Upper,
+}
+
+#[derive(Clone)]
+struct BatchRenameState {
+    /// `(full_path, original_name)` pairs.
+    items: Vec<(String, String)>,
+    find: String,
+    replace: String,
+    use_regex: bool,
+    prefix: String,
+    suffix: String,
+    counter_start: u32,
+    counter_pad: usize,
+    case_mode: RenameCaseMode,
 }
 
 struct SearchApp {
@@ -296,10 +359,16 @@ struct SearchApp {
     includes_loading: bool,
     export_path_draft: String,
     export_format: ExportFormat,
+    export_loading: bool,
+    http_enabled: bool,
+    http_bind_addr: String,
+    http_running: bool,
     daemon_status: Option<DaemonStatusInfo>,
 
     rename_target: Option<(String, String)>,
     rename_needs_focus: bool,
+    batch_rename: Option<BatchRenameState>,
+    rename_undo_stack: Vec<Vec<(String, String)>>,
     delete_targets: Vec<(String, String)>,
     toast: Option<(String, Instant)>,
 
@@ -436,9 +505,15 @@ impl SearchApp {
             includes_loading: false,
             export_path_draft: default_export,
             export_format: ExportFormat::Csv,
+            export_loading: false,
+            http_enabled: false,
+            http_bind_addr: "127.0.0.1:8088".into(),
+            http_running: false,
             daemon_status: None,
             rename_target: None,
             rename_needs_focus: false,
+            batch_rename: None,
+            rename_undo_stack: Vec::new(),
             delete_targets: Vec::new(),
             toast: None,
             disk_usage: DiskUsageState::default(),
@@ -641,6 +716,76 @@ impl SearchApp {
         let _ = self.req_tx.send(WorkerReq::SetIncludes { paths });
     }
 
+    fn dispatch_export_query(&mut self) {
+        self.export_loading = true;
+        let _ = self.req_tx.send(WorkerReq::ExportQuery {
+            effective_query: self.effective_query(),
+            sort_field: self.sort_field,
+            sort_dir: self.sort_dir,
+            fuzzy: self.fuzzy_mode,
+            modes: self.search_modes,
+            excludes: self.config.active_excludes(),
+            format: self.export_format.to_ipc(),
+            output_path: self.export_path_draft.clone(),
+        });
+    }
+
+    fn dispatch_get_http_config(&mut self) {
+        if self.is_standalone_walk {
+            return;
+        }
+        let _ = self.req_tx.send(WorkerReq::GetHttpConfig);
+    }
+
+    fn dispatch_set_http_config(&mut self, enabled: bool, bind_addr: String) {
+        if self.is_standalone_walk {
+            return;
+        }
+        let _ = self.req_tx.send(WorkerReq::SetHttpConfig { enabled, bind_addr });
+    }
+
+    fn open_rename_for_selection(&mut self) {
+        let items = self.selected_items_with_names();
+        if items.len() > 1 {
+            self.batch_rename = Some(BatchRenameState {
+                items,
+                find: String::new(),
+                replace: String::new(),
+                use_regex: false,
+                prefix: String::new(),
+                suffix: String::new(),
+                counter_start: 1,
+                counter_pad: 3,
+                case_mode: RenameCaseMode::Keep,
+            });
+        } else if let Some((full, name)) = items.into_iter().next() {
+            self.rename_target = Some((full, name));
+            self.rename_needs_focus = true;
+        }
+    }
+
+    fn undo_last_rename(&mut self) {
+        let Some(ops) = self.rename_undo_stack.pop() else {
+            self.set_toast("Nothing to undo");
+            return;
+        };
+        let mut undone = 0usize;
+        let mut failed = 0usize;
+        for (current_full, orig_name) in ops.iter().rev() {
+            if shell::rename_item(current_full, orig_name).is_ok() {
+                undone += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        if failed == 0 {
+            self.set_toast(format!("Undid {undone} rename(s)"));
+        } else {
+            self.set_toast(format!("Undid {undone} rename(s), {failed} failed"));
+        }
+        self.dispatch_fetch(self.cached_offset);
+    }
+
     fn drain_results(&mut self) {
         if let Some(prev) = self.preview_worker.try_recv_latest() {
             if let Some(expected_path) = self.selected_full_path() {
@@ -784,6 +929,39 @@ impl SearchApp {
                             self.set_toast(format!("Indexed {added_entries} new entries from included folders"));
                             self.dispatch_fetch(self.cached_offset);
                         }
+                    }
+                }
+                WorkerResp::Exported {
+                    exported_count,
+                    elapsed_us,
+                    output_path,
+                    error,
+                } => {
+                    self.export_loading = false;
+                    if let Some(e) = error {
+                        self.set_toast(format!("Export failed: {e}"));
+                    } else {
+                        self.set_toast(format!(
+                            "Exported {} rows in {:.1} ms to {}",
+                            format_thousands(exported_count),
+                            elapsed_us as f64 / 1000.0,
+                            output_path
+                        ));
+                        self.show_export_dialog = false;
+                    }
+                }
+                WorkerResp::HttpConfig {
+                    enabled,
+                    bind_addr,
+                    running,
+                    error,
+                } => {
+                    if let Some(e) = error {
+                        self.set_toast(format!("HTTP server error: {e}"));
+                    } else {
+                        self.http_enabled = enabled;
+                        self.http_bind_addr = bind_addr;
+                        self.http_running = running;
                     }
                 }
             }
@@ -936,6 +1114,7 @@ impl SearchApp {
             self.show_options_dialog = !self.show_options_dialog;
             if self.show_options_dialog {
                 self.dispatch_get_includes();
+                self.dispatch_get_http_config();
             }
         }
         if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::S)) && self.view == AppView::Search {
@@ -984,6 +1163,7 @@ impl SearchApp {
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.rename_target.is_some()
+                || self.batch_rename.is_some()
                 || !self.delete_targets.is_empty()
                 || self.show_status_dialog
                 || self.show_excludes_dialog
@@ -994,6 +1174,7 @@ impl SearchApp {
                 || self.show_export_dialog
             {
                 self.rename_target = None;
+                self.batch_rename = None;
                 self.delete_targets.clear();
                 self.show_status_dialog = false;
                 self.show_excludes_dialog = false;
@@ -1017,6 +1198,7 @@ impl SearchApp {
         let display_cap = self.total_hits.min(MAX_DISPLAY_HITS);
         if self.view != AppView::Search
             || self.rename_target.is_some()
+            || self.batch_rename.is_some()
             || !self.delete_targets.is_empty()
             || self.show_excludes_dialog
             || self.show_bookmarks_dialog
@@ -1026,6 +1208,10 @@ impl SearchApp {
             || self.show_export_dialog
         {
             return;
+        }
+
+        if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::Z)) && !self.search_has_focus {
+            self.undo_last_rename();
         }
 
         // Ctrl+A selects all currently cached rows when table is focused (or Ctrl+Shift+A anywhere)
@@ -1121,11 +1307,7 @@ impl SearchApp {
             }
         }
         if ctx.input(|i| i.key_pressed(Key::F2)) {
-            if let Some(row) = self.selected_row() {
-                let full = join_parent_name(&row.parent_path, &row.name);
-                self.rename_target = Some((full, row.name.clone()));
-                self.rename_needs_focus = true;
-            }
+            self.open_rename_for_selection();
         }
         if !self.search_has_focus && ctx.input(|i| i.key_pressed(Key::Delete)) {
             let items = self.selected_items_with_names();
@@ -1309,12 +1491,13 @@ impl SearchApp {
             let opts_btn = toggle_pill("Options", self.show_options_dialog, p);
             if ui
                 .add(opts_btn)
-                .on_hover_text("Theme, Hotkey, Include folders, Excludes (Ctrl+P)")
+                .on_hover_text("Theme, Hotkey, HTTP Server, Include folders (Ctrl+P)")
                 .clicked()
             {
                 self.show_options_dialog = !self.show_options_dialog;
                 if self.show_options_dialog {
                     self.dispatch_get_includes();
+                    self.dispatch_get_http_config();
                 }
             }
         });
@@ -2193,8 +2376,10 @@ impl SearchApp {
                                 });
                             }
                             RowAction::Rename => {
-                                self.rename_target = Some((full_path, r.name));
-                                self.rename_needs_focus = true;
+                                self.open_rename_for_selection();
+                            }
+                            RowAction::OpenTerminal => {
+                                shell::open_terminal_here(&full_path);
                             }
                             RowAction::Delete => {
                                 let items = self.selected_items_with_names();
@@ -2677,13 +2862,19 @@ impl SearchApp {
                     }
 
                     ui.separator();
+                    let max_lbl = if self.duplicates.max_groups == 0 {
+                        "Max: All".to_string()
+                    } else {
+                        format!("Max: {}", self.duplicates.max_groups)
+                    };
                     egui::ComboBox::from_id_salt("dupe_max_groups")
-                        .selected_text(format!("Max: {}", self.duplicates.max_groups))
+                        .selected_text(max_lbl)
                         .width(88.0)
                         .show_ui(ui, |ui| {
                             for g in [200usize, 500, 1000] {
                                 ui.selectable_value(&mut self.duplicates.max_groups, g, format!("{g} groups"));
                             }
+                            ui.selectable_value(&mut self.duplicates.max_groups, 0, "All (Unlimited)");
                         });
 
                     if matches!(self.duplicates.mode, IpcDupeMode::ExactBlake3) {
@@ -2988,9 +3179,16 @@ impl SearchApp {
                 });
 
             if commit {
+                let old_name = std::path::Path::new(&old_full)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 match shell::rename_item(&old_full, &draft) {
-                    Ok(_) => {
-                        self.set_toast(format!("Renamed to {draft}"));
+                    Ok(new_full) => {
+                        if !old_name.is_empty() {
+                            self.rename_undo_stack.push(vec![(new_full, old_name)]);
+                        }
+                        self.set_toast(format!("Renamed to {draft} (Ctrl+Z to undo)"));
                         self.rename_target = None;
                         self.dispatch_fetch(self.cached_offset);
                     }
@@ -3003,6 +3201,122 @@ impl SearchApp {
                 self.rename_target = None;
             } else {
                 self.rename_target = Some((old_full, draft));
+            }
+        }
+
+        if let Some(mut batch) = self.batch_rename.take() {
+            let mut close = false;
+            let mut commit = false;
+            let preview_names = compute_batch_rename_preview(&batch);
+            let mut open = true;
+
+            egui::Window::new(format!("Batch Rename ({} items)", batch.items.len()))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_size(Vec2::new(620.0, 420.0))
+                .show(ctx, |ui| {
+                    egui::Grid::new("batch_rename_grid")
+                        .num_columns(4)
+                        .spacing([8.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Find:");
+                            ui.add(egui::TextEdit::singleline(&mut batch.find).desired_width(170.0));
+                            ui.label("Replace:");
+                            ui.add(egui::TextEdit::singleline(&mut batch.replace).desired_width(170.0));
+                            ui.end_row();
+
+                            ui.label("Prefix:");
+                            ui.add(egui::TextEdit::singleline(&mut batch.prefix).desired_width(170.0));
+                            ui.label("Suffix (before ext):");
+                            ui.add(egui::TextEdit::singleline(&mut batch.suffix).desired_width(170.0));
+                            ui.end_row();
+                        });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut batch.use_regex, "Regex");
+                        ui.separator();
+                        ui.label("Case:");
+                        for (mode, lbl) in [
+                            (RenameCaseMode::Keep, "Keep"),
+                            (RenameCaseMode::Lower, "lowercase"),
+                            (RenameCaseMode::Upper, "UPPERCASE"),
+                        ] {
+                            let active = batch.case_mode == mode;
+                            if ui.add(toggle_pill(lbl, active, p)).clicked() {
+                                batch.case_mode = mode;
+                            }
+                        }
+                        ui.separator();
+                        ui.label("{n} start:");
+                        ui.add(egui::DragValue::new(&mut batch.counter_start).range(0..=999_999));
+                        ui.label("pad:");
+                        ui.add(egui::DragValue::new(&mut batch.counter_pad).range(1..=6));
+                    });
+                    ui.label(
+                        egui::RichText::new("Tip: use {n} in Replace/Prefix/Suffix for sequential numbering (e.g. photo_{n}).")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                        egui::Grid::new("batch_rename_preview")
+                            .num_columns(2)
+                            .spacing([18.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Current Name").strong().size(11.5));
+                                ui.label(egui::RichText::new("New Name").strong().size(11.5));
+                                ui.end_row();
+                                for ((_, old_name), new_name) in batch.items.iter().zip(preview_names.iter()) {
+                                    ui.label(egui::RichText::new(old_name).size(11.5).color(p.text_secondary));
+                                    let changed = old_name != new_name;
+                                    ui.label(
+                                        egui::RichText::new(new_name)
+                                            .size(11.5)
+                                            .color(if changed { p.accent_blue } else { p.text_muted }),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply Batch Rename").clicked() {
+                            commit = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+
+            if commit {
+                let mut undo_ops = Vec::new();
+                let mut renamed = 0usize;
+                let mut failed = 0usize;
+                for ((old_full, old_name), new_name) in batch.items.iter().zip(preview_names.into_iter()) {
+                    if old_name == &new_name {
+                        continue;
+                    }
+                    match shell::rename_item(old_full, &new_name) {
+                        Ok(new_full) => {
+                            renamed += 1;
+                            undo_ops.push((new_full, old_name.clone()));
+                        }
+                        Err(_) => failed += 1,
+                    }
+                }
+                if !undo_ops.is_empty() {
+                    self.rename_undo_stack.push(undo_ops);
+                }
+                if failed == 0 {
+                    self.set_toast(format!("Batch renamed {renamed} item(s) (Ctrl+Z to undo)"));
+                } else {
+                    self.set_toast(format!("Batch renamed {renamed} item(s), {failed} failed"));
+                }
+                self.dispatch_fetch(self.cached_offset);
+            } else if !close && open {
+                self.batch_rename = Some(batch);
             }
         }
 
@@ -3166,7 +3480,7 @@ impl SearchApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .fixed_size(Vec2::new(500.0, 410.0))
+                .fixed_size(Vec2::new(500.0, 480.0))
                 .show(ctx, |ui| {
                     ui.label(egui::RichText::new("Appearance & Window").strong().size(12.5));
                     ui.add_space(4.0);
@@ -3281,6 +3595,46 @@ impl SearchApp {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Built-in HTTP / JSON LAN Search Server")
+                            .strong()
+                            .size(12.5),
+                    );
+                    if self.is_standalone_walk {
+                        ui.label(
+                            egui::RichText::new("HTTP server requires running with the background service.")
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.http_enabled, "Enable HTTP Server");
+                            ui.label("Bind:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.http_bind_addr)
+                                    .desired_width(145.0),
+                            );
+                            if ui.button("Apply").clicked() {
+                                let en = self.http_enabled;
+                                let addr = self.http_bind_addr.clone();
+                                self.dispatch_set_http_config(en, addr);
+                            }
+                            let dot_col = if self.http_running {
+                                p.status_ok
+                            } else {
+                                p.text_muted
+                            };
+                            ui.label(
+                                egui::RichText::new(if self.http_running { "Running" } else { "Off" })
+                                    .size(11.5)
+                                    .color(dot_col),
+                            );
+                        });
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Manage Excludes...").clicked() {
                             self.show_excludes_dialog = true;
@@ -3308,13 +3662,12 @@ impl SearchApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .fixed_size(Vec2::new(450.0, 170.0))
+                .fixed_size(Vec2::new(500.0, 175.0))
                 .show(ctx, |ui| {
                     ui.label(
                         egui::RichText::new(format!(
-                            "Export {} cached matches (currently loaded window: {} rows)",
-                            format_thousands(self.total_hits),
-                            format_thousands(self.cached_rows.len())
+                            "Export all {} matched objects cleanly in background",
+                            format_thousands(self.total_hits)
                         ))
                         .size(12.0)
                         .color(p.text_secondary),
@@ -3324,8 +3677,10 @@ impl SearchApp {
                         ui.label("Format:");
                         for (fmt, lbl) in [
                             (ExportFormat::Csv, "CSV"),
-                            (ExportFormat::Efu, "EFU (File List)"),
-                            (ExportFormat::Txt, "TXT (Paths)"),
+                            (ExportFormat::Efu, "EFU"),
+                            (ExportFormat::Txt, "TXT"),
+                            (ExportFormat::M3u8, "M3U8"),
+                            (ExportFormat::Json, "JSON"),
                         ] {
                             let active = self.export_format == fmt;
                             if ui.add(toggle_pill(lbl, active, p)).clicked() {
@@ -3343,8 +3698,14 @@ impl SearchApp {
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Save File").clicked() {
+                        if ui
+                            .add_enabled(!self.export_loading, egui::Button::new("Save All Matches"))
+                            .clicked()
+                        {
                             do_export = true;
+                        }
+                        if self.export_loading {
+                            ui.label(egui::RichText::new("Exporting...").size(11.5).color(p.accent_blue));
                         }
                         if ui.button("Cancel").clicked() {
                             self.show_export_dialog = false;
@@ -3352,17 +3713,7 @@ impl SearchApp {
                     });
                 });
             if do_export {
-                match export_rows_to_path(
-                    &self.export_path_draft,
-                    self.export_format,
-                    &self.cached_rows,
-                ) {
-                    Ok(cnt) => {
-                        self.set_toast(format!("Exported {cnt} rows to {}", self.export_path_draft));
-                        self.show_export_dialog = false;
-                    }
-                    Err(e) => self.set_toast(format!("Export failed: {e}")),
-                }
+                self.dispatch_export_query();
             } else if !open {
                 self.show_export_dialog = false;
             }
@@ -3392,12 +3743,12 @@ impl SearchApp {
                                     ("Ctrl+A / Ctrl+Shift+A", "Select all loaded rows"),
                                     ("Enter / Ctrl+Enter", "Open selected item / Open folder in Explorer"),
                                     ("Ctrl+C / Ctrl+Shift+C", "Copy selected file(s) / Copy full path(s)"),
-                                    ("F2 / Del", "Rename / Move selected item(s) to Recycle Bin"),
+                                    ("F2 / Ctrl+Z / Del", "Rename or Batch Rename / Undo rename / Recycle Bin"),
                                     ("Ctrl+I / Ctrl+U / Ctrl+R", "Toggle Match Case / Match Path / Regex"),
                                     ("Ctrl+B", "Toggle Whole Word match"),
                                     ("Ctrl+D / Ctrl+Shift+B", "Add bookmark / Organize bookmarks"),
                                     ("Ctrl+Shift+F", "Organize custom filter pills"),
-                                    ("Ctrl+S", "Export results (CSV / EFU / TXT)"),
+                                    ("Ctrl+S", "Export ALL matches (CSV / EFU / TXT / M3U8 / JSON)"),
                                     ("Alt+P", "Toggle Details & Preview pane"),
                                     ("Ctrl+P", "Open Options (Theme, Hotkey, Include folders)"),
                                     ("F5 / Esc / F1", "Refresh / Clear filters or close / Toggle this Help"),
@@ -3427,7 +3778,10 @@ impl SearchApp {
                                     ("fuzzy:query", "Fuzzy match (or toggle Fuzzy pill)"),
                                     ("regex:^lib_.*\\.rs$", "Regular expression match"),
                                     ("ww:main  case:README", "Inline whole-word / case-sensitive term"),
-                                    ("content:\"TODO\"", "Search file contents (<= 32 MB, skips cloud placeholders)"),
+                                    ("content:\"TODO\"", "Search UTF-8 / UTF-16 file contents (<= 32 MB, skips cloud files)"),
+                                    ("width:>=1920 height:1080", "Image dimensions (PNG, JPEG, GIF, BMP, WebP)"),
+                                    ("empty: / childcount:>10", "Empty folders/files or immediate folder child count"),
+                                    ("depth:<=3 / attrib:h", "Folder hierarchy depth or hidden/system/dir flags"),
                                 ] {
                                     ui.label(egui::RichText::new(k).monospace().size(11.5));
                                     ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
@@ -3618,6 +3972,7 @@ enum RowAction {
     CopyPath,
     Rename,
     Delete,
+    OpenTerminal,
 }
 
 fn context_menu_items(ui: &mut egui::Ui, name: &str, full_path: &str) -> Option<RowAction> {
@@ -3628,6 +3983,10 @@ fn context_menu_items(ui: &mut egui::Ui, name: &str, full_path: &str) -> Option<
     }
     if ui.button("Open Path").clicked() {
         shell::reveal_in_explorer(full_path);
+        ui.close_menu();
+    }
+    if ui.button("Open Terminal Here").clicked() {
+        act = Some(RowAction::OpenTerminal);
         ui.close_menu();
     }
     ui.separator();
@@ -4026,6 +4385,157 @@ fn worker_loop(
                     },
                 }
             }
+            WorkerReq::ExportQuery {
+                effective_query,
+                sort_field,
+                sort_dir,
+                fuzzy,
+                modes,
+                excludes,
+                format,
+                output_path,
+            } => {
+                if let Some(idx) = &local_index {
+                    let out = execute_query(
+                        idx,
+                        &effective_query,
+                        &QueryOptions {
+                            sort_field: sort_field.into(),
+                            sort_dir: sort_dir.into(),
+                            fuzzy_mode: fuzzy,
+                            modes: modes.into(),
+                            excludes,
+                            offset: 0,
+                            limit: usize::MAX,
+                        },
+                        None,
+                    );
+                    let rows: Vec<IpcRow> = out.rows.into_iter().map(IpcRow::from).collect();
+                    let fmt = match format {
+                        IpcExportFormat::Csv => ExportFormat::Csv,
+                        IpcExportFormat::Efu => ExportFormat::Efu,
+                        IpcExportFormat::Txt => ExportFormat::Txt,
+                        IpcExportFormat::M3u8 => ExportFormat::M3u8,
+                        IpcExportFormat::Json => ExportFormat::Json,
+                    };
+                    match export_rows_to_path(&output_path, fmt, &rows) {
+                        Ok(exported_count) => WorkerResp::Exported {
+                            exported_count,
+                            elapsed_us: out.elapsed_us,
+                            output_path,
+                            error: None,
+                        },
+                        Err(e) => WorkerResp::Exported {
+                            exported_count: 0,
+                            elapsed_us: 0,
+                            output_path,
+                            error: Some(e),
+                        },
+                    }
+                } else {
+                    match connect_and_send(&IpcRequest::ExportQuery {
+                        query: effective_query,
+                        sort_field,
+                        sort_dir,
+                        fuzzy,
+                        modes,
+                        excludes,
+                        format,
+                        output_path: output_path.clone(),
+                    }) {
+                        Ok(IpcResponse::Exported {
+                            exported_count,
+                            elapsed_us,
+                            output_path,
+                        }) => WorkerResp::Exported {
+                            exported_count,
+                            elapsed_us,
+                            output_path,
+                            error: None,
+                        },
+                        Ok(IpcResponse::Error(e)) => WorkerResp::Exported {
+                            exported_count: 0,
+                            elapsed_us: 0,
+                            output_path,
+                            error: Some(e),
+                        },
+                        Err(e) => WorkerResp::Exported {
+                            exported_count: 0,
+                            elapsed_us: 0,
+                            output_path,
+                            error: Some(e.to_string()),
+                        },
+                        _ => WorkerResp::Exported {
+                            exported_count: 0,
+                            elapsed_us: 0,
+                            output_path,
+                            error: Some("unexpected response".into()),
+                        },
+                    }
+                }
+            }
+            WorkerReq::GetHttpConfig => match connect_and_send(&IpcRequest::GetHttpConfig) {
+                Ok(IpcResponse::HttpConfig {
+                    enabled,
+                    bind_addr,
+                    running,
+                }) => WorkerResp::HttpConfig {
+                    enabled,
+                    bind_addr,
+                    running,
+                    error: None,
+                },
+                Ok(IpcResponse::Error(e)) => WorkerResp::HttpConfig {
+                    enabled: false,
+                    bind_addr: String::new(),
+                    running: false,
+                    error: Some(e),
+                },
+                Err(e) => WorkerResp::HttpConfig {
+                    enabled: false,
+                    bind_addr: String::new(),
+                    running: false,
+                    error: Some(e.to_string()),
+                },
+                _ => WorkerResp::HttpConfig {
+                    enabled: false,
+                    bind_addr: String::new(),
+                    running: false,
+                    error: Some("unexpected response".into()),
+                },
+            },
+            WorkerReq::SetHttpConfig { enabled, bind_addr } => {
+                match connect_and_send(&IpcRequest::SetHttpConfig { enabled, bind_addr }) {
+                    Ok(IpcResponse::HttpConfig {
+                        enabled,
+                        bind_addr,
+                        running,
+                    }) => WorkerResp::HttpConfig {
+                        enabled,
+                        bind_addr,
+                        running,
+                        error: None,
+                    },
+                    Ok(IpcResponse::Error(e)) => WorkerResp::HttpConfig {
+                        enabled: false,
+                        bind_addr: String::new(),
+                        running: false,
+                        error: Some(e),
+                    },
+                    Err(e) => WorkerResp::HttpConfig {
+                        enabled: false,
+                        bind_addr: String::new(),
+                        running: false,
+                        error: Some(e.to_string()),
+                    },
+                    _ => WorkerResp::HttpConfig {
+                        enabled: false,
+                        bind_addr: String::new(),
+                        running: false,
+                        error: Some("unexpected response".into()),
+                    },
+                }
+            }
         };
 
         let _ = tx.send(resp);
@@ -4087,8 +4597,84 @@ fn export_rows_to_path(
                     .map_err(|e| e.to_string())?;
             }
         }
+        ExportFormat::M3u8 => {
+            writeln!(file, "#EXTM3U").map_err(|e| e.to_string())?;
+            for r in rows {
+                if !r.is_dir {
+                    writeln!(file, "{}", join_parent_name(&r.parent_path, &r.name))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        ExportFormat::Json => {
+            writeln!(file, "[").map_err(|e| e.to_string())?;
+            for (i, r) in rows.iter().enumerate() {
+                let comma = if i + 1 < rows.len() { "," } else { "" };
+                let full = join_parent_name(&r.parent_path, &r.name).replace('\\', "\\\\").replace('"', "\\\"");
+                writeln!(
+                    file,
+                    "  {{\"path\":\"{}\",\"size\":{},\"modified\":{},\"is_dir\":{}}}{}",
+                    full, r.size, r.modified_unix, r.is_dir, comma
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            writeln!(file, "]").map_err(|e| e.to_string())?;
+        }
     }
     Ok(rows.len())
+}
+
+fn compute_batch_rename_preview(batch: &BatchRenameState) -> Vec<String> {
+    let re = if batch.use_regex && !batch.find.is_empty() {
+        RegexBuilder::new(&batch.find).build().ok()
+    } else {
+        None
+    };
+
+    batch
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, (_, orig))| {
+            let num = format!(
+                "{:0width$}",
+                batch.counter_start + i as u32,
+                width = batch.counter_pad
+            );
+            let repl = batch.replace.replace("{n}", &num);
+            let pref = batch.prefix.replace("{n}", &num);
+            let suff = batch.suffix.replace("{n}", &num);
+
+            let mut out = if let Some(ref r) = re {
+                r.replace_all(orig, repl.as_str()).into_owned()
+            } else if !batch.find.is_empty() {
+                orig.replace(&batch.find, &repl)
+            } else {
+                orig.clone()
+            };
+
+            if !pref.is_empty() {
+                out = format!("{pref}{out}");
+            }
+            if !suff.is_empty() {
+                if let Some(dot) = out.rfind('.') {
+                    if dot > 0 {
+                        let (stem, ext) = out.split_at(dot);
+                        out = format!("{stem}{suff}{ext}");
+                    } else {
+                        out.push_str(&suff);
+                    }
+                } else {
+                    out.push_str(&suff);
+                }
+            }
+            match batch.case_mode {
+                RenameCaseMode::Keep => out,
+                RenameCaseMode::Lower => out.to_lowercase(),
+                RenameCaseMode::Upper => out.to_uppercase(),
+            }
+        })
+        .collect()
 }
 
 fn join_parent_name(parent: &str, name: &str) -> String {

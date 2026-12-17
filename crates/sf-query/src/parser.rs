@@ -75,6 +75,26 @@ pub enum FilterPred {
         lower: String,
         match_case: bool,
     },
+    Width {
+        op: CmpOp,
+        px: u32,
+    },
+    Height {
+        op: CmpOp,
+        px: u32,
+    },
+    Empty,
+    ChildCount {
+        op: CmpOp,
+        count: u32,
+    },
+    Depth {
+        op: CmpOp,
+        depth: u32,
+    },
+    Attribs {
+        mask: u8,
+    },
     FilesOnly,
     DirsOnly,
 }
@@ -123,7 +143,11 @@ impl QueryExpr {
 
     pub fn has_content_pred(&self) -> bool {
         match self {
-            QueryExpr::Pred(FilterPred::Content { .. }) => true,
+            QueryExpr::Pred(
+                FilterPred::Content { .. }
+                | FilterPred::Width { .. }
+                | FilterPred::Height { .. },
+            ) => true,
             QueryExpr::Not(inner) => inner.has_content_pred(),
             QueryExpr::And(items) | QueryExpr::Or(items) => {
                 items.iter().any(|e| e.has_content_pred())
@@ -288,13 +312,18 @@ fn expr_cost(expr: &QueryExpr) -> u8 {
     match expr {
         QueryExpr::Pred(p) => match p {
             FilterPred::MatchAll => 0,
-            FilterPred::FilesOnly | FilterPred::DirsOnly => 1,
+            FilterPred::FilesOnly | FilterPred::DirsOnly | FilterPred::Attribs { .. } => 1,
             FilterPred::Extensions(_) => 2,
-            FilterPred::Size { .. } | FilterPred::Modified { .. } => 3,
+            FilterPred::Size { .. }
+            | FilterPred::Modified { .. }
+            | FilterPred::Empty
+            | FilterPred::ChildCount { .. }
+            | FilterPred::Depth { .. } => 3,
             FilterPred::Substring { match_path: false, .. } => 4,
             FilterPred::Fuzzy(_) | FilterPred::Wildcard { .. } => 5,
             FilterPred::Regex { .. } => 6,
             FilterPred::PathContains { .. } | FilterPred::Substring { match_path: true, .. } => 7,
+            FilterPred::Width { .. } | FilterPred::Height { .. } => 9,
             FilterPred::Content { .. } => 10,
         },
         QueryExpr::Not(inner) => expr_cost(inner).saturating_add(1),
@@ -397,6 +426,49 @@ fn parse_word_predicate(word: &str, now: i64, fuzzy_mode: bool, modes: SearchMod
     }
     if lower_full == "dir:" || lower_full == "folder:" {
         return QueryExpr::Pred(FilterPred::DirsOnly);
+    }
+    if lower_full == "empty:" {
+        return QueryExpr::Pred(FilterPred::Empty);
+    }
+    if let Some(rest) = strip_prefix_ci(word, "childcount:") {
+        let (op, num) = parse_cmp_prefix(rest.trim());
+        if let Ok(count) = num.trim().parse::<u32>() {
+            return QueryExpr::Pred(FilterPred::ChildCount { op, count });
+        }
+    }
+    if let Some(rest) = strip_prefix_ci(word, "depth:")
+        .or_else(|| strip_prefix_ci(word, "parents:"))
+    {
+        let (op, num) = parse_cmp_prefix(rest.trim());
+        if let Ok(depth) = num.trim().parse::<u32>() {
+            return QueryExpr::Pred(FilterPred::Depth { op, depth });
+        }
+    }
+    if let Some(rest) = strip_prefix_ci(word, "attrib:") {
+        let mut mask = 0u8;
+        for ch in rest.bytes() {
+            match ch.to_ascii_lowercase() {
+                b'h' => mask |= sf_core::FLAG_HIDDEN,
+                b's' => mask |= sf_core::FLAG_SYSTEM,
+                b'd' => mask |= sf_core::FLAG_DIR,
+                _ => {}
+            }
+        }
+        if mask != 0 {
+            return QueryExpr::Pred(FilterPred::Attribs { mask });
+        }
+    }
+    if let Some(rest) = strip_prefix_ci(word, "width:") {
+        let (op, num) = parse_cmp_prefix(rest.trim());
+        if let Ok(px) = num.trim().parse::<u32>() {
+            return QueryExpr::Pred(FilterPred::Width { op, px });
+        }
+    }
+    if let Some(rest) = strip_prefix_ci(word, "height:") {
+        let (op, num) = parse_cmp_prefix(rest.trim());
+        if let Ok(px) = num.trim().parse::<u32>() {
+            return QueryExpr::Pred(FilterPred::Height { op, px });
+        }
     }
 
     if let Some(rest) = strip_prefix_ci(word, "ext:") {

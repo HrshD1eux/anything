@@ -16,6 +16,7 @@ sf-ipc.workspace = true
 anyhow.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
+regex.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

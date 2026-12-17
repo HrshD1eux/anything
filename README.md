@@ -41,31 +41,34 @@ All timings below were directly measured on Windows 11 hardware (`A:`, `C:`, `F:
 
 | Area | Anything (Rust) | Classic C/Win32 NTFS Utilities | Practical Caveat |
 |---|---|---|---|
-| **Cold NTFS `$MFT` scan** | ~19.7 s for 6.0M objects | ~5–12 s on equivalent drives | Single-pass streaming `$MFT` in Rust is fast, though slightly behind hand-tuned C assembly/Win32 buffers |
-| **Memory footprint (~6M items)** | **~550–750 MB RAM** | ~250–350 MB RAM | SoA arena keeps original UTF-8 + lowercased names + adjacency tables for fast queries and Disk Usage |
-| **Incremental live updates** | Windows USN Journal + `ReadDirectoryChangesW` | Windows USN Journal | macOS and Linux builds currently perform directory walks without `FSEvents` / `fanotify` live watchers yet |
-| **Built-in analysis tools** | Disk Usage (OS `Total/Used/Free` + folder tree), `BLAKE3` dupes, `content:` | Focuses purely on name/property indexing | Built to replace external tree-size and dupe tools inside one desktop binary |
-| **Packaging & SmartScreen** | Open-source MIT builds + Inno Setup `.exe` / `.dmg` / `.pkg` / `.deb` | Signed proprietary installers | Release binaries are currently unsigned (Windows SmartScreen / macOS Gatekeeper prompts apply until signed) |
+| **Cold NTFS `$MFT` scan** | **Parallel `$MFT` chunk parsing** (`rayon` + 4 MB sequential reads; earlier single-thread baseline was 19.7 s for 6.0M objects) | ~5–12 s on equivalent drives | Multi-core USA fixup & UTF-16 decoding cut CPU bottleneck; remaining floor is physical NVMe/AHCI read throughput |
+| **Memory footprint (~6M items)** | **~517 MB at 6M NTFS objects** (`90.35 B/entry` measured on 50k items after `shrink_to_fit()` + unpadded name spans; ~20% down from pre-shrink slack) | ~250–350 MB RAM | Stores 64-bit logical + physical sizes, modified timestamps, and parent/sibling links for instant O(1) Disk Usage drill-down |
+| **Incremental live updates** | Windows USN + `ReadDirectoryChangesW`; **macOS `FSEvents` + Linux `inotify` (`notify`)**; **`O(depth)` incremental Disk Usage deltas** | Windows USN Journal | Network SMB/NFS shares still require manual/periodic resyncs; OS kernel watches cover local filesystems cleanly |
+| **Built-in analysis tools** | Disk Usage (OS `Total/Used/Free` + folder tree), `BLAKE3` dupes (**All / Unlimited**), lock-free UTF-8/UTF-16 `content:`, `width:`/`height:`, Batch Rename + `Ctrl+Z` undo, `--http` LAN UI | Focuses primarily on indexed search | Replaces external disk-usage analyzers, batch renamers, and duplicate finders in one binary |
+| **Packaging & SmartScreen** | Open-source **GNU GPLv3** builds + Inno Setup `.exe` / `.dmg` / `.pkg` / `.deb`, Scoop, Homebrew | Signed proprietary installers | Release binaries use a self-issued code signing cert until replaced with a commercial EV / Apple Developer ID cert |
 
 ---
 
 ## Features
 
-- **Raw `$MFT` + USN Journal indexing (Windows)**: Streams NTFS `$MFT` records (supporting 512e/4Kn sector alignment, `$ATTRIBUTE_LIST` extension records, and WOF compression) into a Structure-of-Arrays (SoA) arena (`sf-core` / `sf-ntfs`) and applies live journal deltas without periodic rescans.
+- **Raw `$MFT` + Multi-OS Live Watchers**: Parallelized NTFS `$MFT` parser (512e/4Kn sector alignment, `$ATTRIBUTE_LIST` extension records, WOF compression) + USN Change Journal on Windows, `ReadDirectoryChangesW` for `--include`, and **`notify` (`FSEvents` on macOS, `inotify` on Linux)** live filesystem watchers.
 - **Expressive Query Language**:
   - Boolean logic: space (`AND`), `|` (`OR`), `!` (`NOT`), parentheses `(...)`
-  - Filters: `ext:`, `size:`, `dm:`, `path:`, `content:`, `fuzzy:` (`nucleo-matcher`), `regex:`, `*` / `?` wildcards
+  - Filters: `ext:`, `size:`, `dm:`, `path:`, **lock-free UTF-8/UTF-16 `content:`**, **image dimensions `width:` / `height:`**, **`empty:`**, **`childcount:`**, **`depth:`**, **`attrib:`**, `fuzzy:` (`nucleo-matcher`), `regex:`, `*` / `?` wildcards
   - Mode pills & shortcuts: `Case` (`Ctrl+I`), `Path` (`Ctrl+U`), `Word` (`Ctrl+B`), `Regex` (`Ctrl+R`), `Fuzzy`
 - **Quick & Custom Filters**:
   - Built-in categories (`All`, `Folders`, `Files`, `Documents`, `Images`, `Audio`, `Video`, `Archives`, `Code`)
   - Customizable extension/query pills (`Excel`, `Word`, `PDF`, `Corel`, `+ Custom`)
 - **Exclude Rules**: Pre-configured noise exclusions (`!*`, `~$*`, `*.tmp`, `*~1*`, `.git`, `.cargo`, `node_modules`, `target`) plus editable user rules.
-- **Accurate Disk Usage Analyzer**: Shows OS-exact **Total Space**, **Used Space (%)**, **Free Space**, **Item counts**, and indexed folder sizes with instant drill-down.
-- **Two-Stage Duplicate Finder**: Groups candidates by size or `(size, name)` in memory first, then optionally verifies byte identity with `BLAKE3` while skipping cloud placeholders.
+- **O(depth) Disk Usage Analyzer**: Shows OS-exact **Total Space**, **Used Space (%)**, **Free Space**, **Item counts**, and folder trees with incremental ancestor delta updates (no full-index rebuild on live file changes).
+- **Two-Stage Duplicate Finder**: Groups candidates by size or `(size, name)` in memory first (supports `200`, `500`, `1000`, or **All / Unlimited** groups), then optionally verifies byte identity with `BLAKE3` while skipping cloud placeholders.
+- **Built-in HTTP / JSON LAN Server**: Opt-in lightweight server (`anything-service --http 127.0.0.1:8088` or toggle inside **Options**) serving a clean web search UI and `/api/search` JSON endpoint (`0.348 ms` measured query latency over HTTP on 30,226 workspace files).
 - **Desktop UX (`anything`)**:
-  - Virtualized results table (top 50,000 sorted matches) with multi-row selection (`Ctrl+Click` / `Shift+Click`)
-  - File-type badge icons (`pdf`, `xlsx`, `docx`, `cdr`, `psd`, `ai`, code, archives, media, executables)
-  - Themes (`Light`, `Dark`, `Classic`), configurable global hotkey (`Alt+Space`), bookmarks (`Ctrl+D`), export (`CSV` / `EFU` / `TXT`), and keyboard shortcuts reference (`F1`).
+  - Virtualized results table with multi-row selection (`Ctrl+Click` / `Shift+Click`)
+  - **Batch Multi-Rename (`F2` on multi-selection)** with find/replace, regex, `{n}` numbering, case modes, and **Rename Undo (`Ctrl+Z`)**
+  - **Full Streaming Export (`Ctrl+S`)** across all matching results (CSV, EFU, TXT, M3U8, JSON)
+  - Context actions including `Open Terminal Here`, native `CF_HDROP` copy/drag-out, `Copy Name`, and Recycle Bin delete
+  - File-type badge icons (`pdf`, `xlsx`, `docx`, `cdr`, `psd`, `ai`, code, archives, media, executables), themes (`Light`, `Dark`, `Classic`), configurable global hotkey (`Alt+Space`), bookmarks (`Ctrl+D`), and Help (`F1`).
 
 ---
 

@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
+use parking_lot::Mutex;
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
 
-use crate::arena::{hash_extension, NameSpan, StringArena};
+use crate::arena::{hash_extension, StringArena};
 
 pub const NO_PARENT: u32 = u32::MAX;
 
@@ -27,12 +28,88 @@ pub struct VolumeInfo {
     pub is_ntfs: bool,
 }
 
+/// Incremental folder-size delta batch accumulated directly along live ancestor chains
+/// so `CachedFolderTotals` updates in O(depth) per USN/watcher event even across intermediate deletes.
+#[derive(Debug, Clone, Default)]
+pub struct FolderDeltaBatch {
+    pub ancestor_deltas: FxHashMap<u32, (i128, i64)>,
+    pub global_bytes_delta: i128,
+}
+
+#[derive(Debug, Default)]
+pub struct FolderDeltaLog {
+    pub needs_full_rebuild: bool,
+    pub base_revision: u64,
+    pub batch: FolderDeltaBatch,
+}
+
+impl FolderDeltaLog {
+    const MAX_ENTRIES: usize = 16_384;
+
+    #[inline]
+    pub fn mark_full_rebuild(&mut self) {
+        self.needs_full_rebuild = true;
+        self.batch.ancestor_deltas.clear();
+        self.batch.global_bytes_delta = 0;
+    }
+
+    #[inline]
+    pub fn record_ancestors(
+        &mut self,
+        parents: &[u32],
+        flags: &[u8],
+        start_parent: u32,
+        bytes_delta: i128,
+        items_delta: i64,
+        global_bytes_delta: i128,
+    ) {
+        if self.needs_full_rebuild {
+            return;
+        }
+        self.batch.global_bytes_delta += global_bytes_delta;
+        let mut cur = start_parent;
+        let mut guard = 0u32;
+        while cur != NO_PARENT && guard < 256 {
+            let cidx = cur as usize;
+            if cidx >= parents.len() || (flags[cidx] & FLAG_DELETED != 0) {
+                break;
+            }
+            let entry = self.batch.ancestor_deltas.entry(cur).or_insert((0, 0));
+            entry.0 += bytes_delta;
+            entry.1 += items_delta;
+            cur = parents[cidx];
+            guard += 1;
+        }
+        if self.batch.ancestor_deltas.len() >= Self::MAX_ENTRIES {
+            self.mark_full_rebuild();
+        }
+    }
+
+    pub fn take_for_sync(&mut self, current_revision: u64) -> (bool, u64, FolderDeltaBatch) {
+        let full = self.needs_full_rebuild;
+        let base = self.base_revision;
+        let out = std::mem::take(&mut self.batch);
+        self.needs_full_rebuild = false;
+        self.base_revision = current_revision;
+        (full, base, out)
+    }
+
+    pub fn reset_at(&mut self, revision: u64) {
+        self.needs_full_rebuild = false;
+        self.base_revision = revision;
+        self.batch.ancestor_deltas.clear();
+        self.batch.global_bytes_delta = 0;
+    }
+}
+
 /// Structure-of-Arrays in-memory index designed for millions of entries in minimal RAM.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
     pub volumes: Vec<VolumeInfo>,
     pub names: StringArena,
-    pub name_spans: Vec<NameSpan>,
+    /// Unpadded split name spans (`offset: u32`, `len: u16` = 6 B/entry vs 8 B padded struct).
+    pub name_offsets: Vec<u32>,
+    pub name_lens: Vec<u16>,
     pub parents: Vec<u32>,
     pub first_child: Vec<u32>,
     pub next_sibling: Vec<u32>,
@@ -57,6 +134,8 @@ pub struct SearchIndex {
     pub dead_name_bytes: usize,
     /// Monotonically incremented on any structural or metadata mutation.
     pub revision: u64,
+    /// O(depth) folder-size delta queue consumed by Disk Usage analysis.
+    pub delta_log: Mutex<FolderDeltaLog>,
 }
 
 impl SearchIndex {
@@ -64,7 +143,8 @@ impl SearchIndex {
         Self {
             volumes: Vec::new(),
             names: StringArena::with_capacity(estimated_entries * 22),
-            name_spans: Vec::with_capacity(estimated_entries),
+            name_offsets: Vec::with_capacity(estimated_entries),
+            name_lens: Vec::with_capacity(estimated_entries),
             parents: Vec::with_capacity(estimated_entries),
             first_child: Vec::with_capacity(estimated_entries),
             next_sibling: Vec::with_capacity(estimated_entries),
@@ -81,6 +161,11 @@ impl SearchIndex {
             live_count: 0,
             dead_name_bytes: 0,
             revision: 1,
+            delta_log: Mutex::new(FolderDeltaLog {
+                needs_full_rebuild: true,
+                base_revision: 0,
+                batch: FolderDeltaBatch::default(),
+            }),
         }
     }
 
@@ -90,6 +175,7 @@ impl SearchIndex {
         self.volumes.push(info);
         self.frn_maps.push(FxHashMap::default());
         self.extra_hardlinks.push(FxHashMap::default());
+        self.delta_log.get_mut().mark_full_rebuild();
         self.revision = self.revision.wrapping_add(1);
         id
     }
@@ -113,18 +199,43 @@ impl SearchIndex {
             v.root_entry_id = root_entry_id;
         }
         self.compact_if_needed();
+        self.delta_log.get_mut().mark_full_rebuild();
         self.revision = self.revision.wrapping_add(1);
         root_entry_id
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.name_spans.len()
+        self.name_offsets.len()
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.live_count == 0
+    }
+
+    /// Trims spare vector & hash-table doubling slack across all internal buffers.
+    pub fn shrink_to_fit(&mut self) {
+        self.names.shrink_to_fit();
+        self.name_offsets.shrink_to_fit();
+        self.name_lens.shrink_to_fit();
+        self.parents.shrink_to_fit();
+        self.first_child.shrink_to_fit();
+        self.next_sibling.shrink_to_fit();
+        self.sizes.shrink_to_fit();
+        self.disk_sizes.shrink_to_fit();
+        self.modified.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.volume_ids.shrink_to_fit();
+        self.ext_hashes.shrink_to_fit();
+        self.free_list.shrink_to_fit();
+        self.deferred_free.shrink_to_fit();
+        for m in &mut self.frn_maps {
+            m.shrink_to_fit();
+        }
+        for m in &mut self.extra_hardlinks {
+            m.shrink_to_fit();
+        }
     }
 
     /// Inserts an entry, reusing a freed slot if available.
@@ -145,30 +256,34 @@ impl SearchIndex {
         } else {
             hash_extension(name)
         };
+        let clean_flags = flags & !FLAG_DELETED;
+        let init_disk = if clean_flags & FLAG_DIR != 0 { 0 } else { size };
 
         let entry_id = if let Some(slot) = self.free_list.pop() {
             let idx = slot as usize;
-            self.name_spans[idx] = name_span;
+            self.name_offsets[idx] = name_span.offset;
+            self.name_lens[idx] = name_span.len;
             self.parents[idx] = NO_PARENT;
             self.first_child[idx] = NO_PARENT;
             self.next_sibling[idx] = NO_PARENT;
             self.sizes[idx] = size;
-            self.disk_sizes[idx] = size;
+            self.disk_sizes[idx] = init_disk;
             self.modified[idx] = modified;
-            self.flags[idx] = flags & !FLAG_DELETED;
+            self.flags[idx] = clean_flags;
             self.volume_ids[idx] = volume_id;
             self.ext_hashes[idx] = ext_hash;
             slot
         } else {
-            let slot = self.name_spans.len() as u32;
-            self.name_spans.push(name_span);
+            let slot = self.name_offsets.len() as u32;
+            self.name_offsets.push(name_span.offset);
+            self.name_lens.push(name_span.len);
             self.parents.push(NO_PARENT);
             self.first_child.push(NO_PARENT);
             self.next_sibling.push(NO_PARENT);
             self.sizes.push(size);
-            self.disk_sizes.push(size);
+            self.disk_sizes.push(init_disk);
             self.modified.push(modified);
-            self.flags.push(flags & !FLAG_DELETED);
+            self.flags.push(clean_flags);
             self.volume_ids.push(volume_id);
             self.ext_hashes.push(ext_hash);
             slot
@@ -180,12 +295,66 @@ impl SearchIndex {
 
         self.live_count += 1;
         self.revision = self.revision.wrapping_add(1);
+        self.delta_log.get_mut().record_ancestors(
+            &self.parents,
+            &self.flags,
+            parent_id,
+            init_disk as i128,
+            1,
+            init_disk as i128,
+        );
 
         if let Some(frn_val) = frn {
             self.register_frn(volume_id, frn_val, entry_id);
         }
 
         entry_id
+    }
+
+    /// Updates size, physical disk allocation, modified timestamp, and flags for an entry
+    /// while recording an O(depth) folder-size delta.
+    pub fn set_entry_metadata(
+        &mut self,
+        entry_id: u32,
+        size: u64,
+        disk_size: u64,
+        modified: i64,
+        flags: u8,
+    ) {
+        let idx = entry_id as usize;
+        if idx >= self.flags.len() || (self.flags[idx] & FLAG_DELETED != 0) {
+            return;
+        }
+        let clean_flags = flags & !FLAG_DELETED;
+        let old_disk = if self.flags[idx] & FLAG_DIR != 0 {
+            0
+        } else {
+            self.disk_sizes[idx]
+        };
+        let new_disk = if clean_flags & FLAG_DIR != 0 {
+            0
+        } else {
+            disk_size
+        };
+        let parent_id = self.parents[idx];
+
+        self.sizes[idx] = size;
+        self.disk_sizes[idx] = new_disk;
+        self.modified[idx] = modified;
+        self.flags[idx] = clean_flags;
+        self.revision = self.revision.wrapping_add(1);
+
+        let delta = new_disk as i128 - old_disk as i128;
+        if delta != 0 {
+            self.delta_log.get_mut().record_ancestors(
+                &self.parents,
+                &self.flags,
+                parent_id,
+                delta,
+                0,
+                delta,
+            );
+        }
     }
 
     /// Attaches `entry_id` to `parent_id`'s intrusive child list. Assumes `entry_id`
@@ -343,13 +512,52 @@ impl SearchIndex {
     pub fn mark_deleted(&mut self, entry_id: u32) {
         let idx = entry_id as usize;
         if idx < self.flags.len() && (self.flags[idx] & FLAG_DELETED == 0) {
+            let old_parent = self.parents[idx];
+            let disk_b = if self.flags[idx] & FLAG_DIR != 0 {
+                0
+            } else {
+                self.disk_sizes[idx]
+            };
             self.unlink_from_parent(entry_id);
             self.flags[idx] |= FLAG_DELETED;
-            self.dead_name_bytes += self.name_spans[idx].len as usize;
+            self.dead_name_bytes += self.name_lens[idx] as usize;
             self.free_list.push(entry_id);
             self.live_count = self.live_count.saturating_sub(1);
             self.revision = self.revision.wrapping_add(1);
+            self.delta_log.get_mut().record_ancestors(
+                &self.parents,
+                &self.flags,
+                old_parent,
+                -(disk_b as i128),
+                -1,
+                -(disk_b as i128),
+            );
         }
+    }
+
+    /// Computes total live physical bytes & live item count under `entry_id` (inclusive).
+    fn subtree_totals(&self, entry_id: u32) -> (u64, u64) {
+        let mut total_bytes = 0u64;
+        let mut total_items = 0u64;
+        let mut stack = vec![entry_id];
+        let mut guard = 0usize;
+        while let Some(id) = stack.pop() {
+            let idx = id as usize;
+            if idx >= self.flags.len() || (self.flags[idx] & FLAG_DELETED != 0) {
+                continue;
+            }
+            total_items += 1;
+            if self.flags[idx] & FLAG_DIR == 0 {
+                total_bytes = total_bytes.saturating_add(self.disk_sizes[idx]);
+            }
+            let mut c = self.first_child[idx];
+            while c != NO_PARENT && guard < 2_000_000 {
+                stack.push(c);
+                c = self.next_sibling[c as usize];
+                guard += 1;
+            }
+        }
+        (total_bytes, total_items)
     }
 
     /// Deletes `entry_id` AND recursively tombstones all descendants in its subtree so
@@ -359,6 +567,7 @@ impl SearchIndex {
         if root_idx >= self.flags.len() || (self.flags[root_idx] & FLAG_DELETED != 0) {
             return;
         }
+        let old_parent = self.parents[root_idx];
         self.unlink_from_parent(entry_id);
 
         // Detach and queue root's children before marking root deleted and putting it in free_list.
@@ -372,8 +581,15 @@ impl SearchIndex {
             child = next;
         }
 
+        let mut deleted_bytes = if self.flags[root_idx] & FLAG_DIR != 0 {
+            0
+        } else {
+            self.disk_sizes[root_idx]
+        };
+        let mut deleted_items = 1i64;
+
         self.flags[root_idx] |= FLAG_DELETED;
-        self.dead_name_bytes += self.name_spans[root_idx].len as usize;
+        self.dead_name_bytes += self.name_lens[root_idx] as usize;
         self.free_list.push(entry_id);
         self.live_count = self.live_count.saturating_sub(1);
 
@@ -383,6 +599,10 @@ impl SearchIndex {
             if idx >= self.flags.len() || (self.flags[idx] & FLAG_DELETED != 0) {
                 continue;
             }
+            if self.flags[idx] & FLAG_DIR == 0 {
+                deleted_bytes = deleted_bytes.saturating_add(self.disk_sizes[idx]);
+            }
+            deleted_items += 1;
             let mut c = self.first_child[idx];
             self.first_child[idx] = NO_PARENT;
             while c != NO_PARENT {
@@ -393,7 +613,7 @@ impl SearchIndex {
             }
             self.parents[idx] = NO_PARENT;
             self.flags[idx] |= FLAG_DELETED;
-            self.dead_name_bytes += self.name_spans[idx].len as usize;
+            self.dead_name_bytes += self.name_lens[idx] as usize;
             let vol_id = self.volume_ids[idx];
             self.deferred_free.push((vol_id, id));
             self.live_count = self.live_count.saturating_sub(1);
@@ -402,6 +622,14 @@ impl SearchIndex {
         if had_children && self.deferred_free.len() >= 16_384 {
             self.flush_deferred_free();
         }
+        self.delta_log.get_mut().record_ancestors(
+            &self.parents,
+            &self.flags,
+            old_parent,
+            -(deleted_bytes as i128),
+            -deleted_items,
+            -(deleted_bytes as i128),
+        );
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -432,12 +660,40 @@ impl SearchIndex {
         if idx >= self.flags.len() || (self.flags[idx] & FLAG_DELETED != 0) {
             return;
         }
-        if self.parents[idx] != new_parent {
+        let old_parent = self.parents[idx];
+        if old_parent != new_parent {
+            let should_track = !self.delta_log.get_mut().needs_full_rebuild;
+            let (sub_bytes, sub_items) = if should_track {
+                self.subtree_totals(entry_id)
+            } else {
+                (0, 0)
+            };
             self.unlink_from_parent(entry_id);
             self.link_child(entry_id, new_parent);
+            if should_track {
+                let log = self.delta_log.get_mut();
+                log.record_ancestors(
+                    &self.parents,
+                    &self.flags,
+                    old_parent,
+                    -(sub_bytes as i128),
+                    -(sub_items as i64),
+                    0,
+                );
+                log.record_ancestors(
+                    &self.parents,
+                    &self.flags,
+                    new_parent,
+                    sub_bytes as i128,
+                    sub_items as i64,
+                    0,
+                );
+            }
         }
-        self.dead_name_bytes += self.name_spans[idx].len as usize;
-        self.name_spans[idx] = self.names.push(new_name);
+        self.dead_name_bytes += self.name_lens[idx] as usize;
+        let span = self.names.push(new_name);
+        self.name_offsets[idx] = span.offset;
+        self.name_lens[idx] = span.len;
         self.ext_hashes[idx] = if self.flags[idx] & FLAG_DIR != 0 {
             0
         } else {
@@ -462,22 +718,27 @@ impl SearchIndex {
         let live_est = self.live_count * 22;
         let mut new_names = StringArena::with_capacity(live_est);
 
-        for idx in 0..self.name_spans.len() {
+        for idx in 0..self.name_offsets.len() {
             if self.flags[idx] & FLAG_DELETED != 0 {
-                self.name_spans[idx] = NameSpan::EMPTY;
+                self.name_offsets[idx] = 0;
+                self.name_lens[idx] = 0;
                 continue;
             }
-            let s = self.names.get(self.name_spans[idx]);
-            self.name_spans[idx] = new_names.push(s);
+            let s = self.names.get_slice(self.name_offsets[idx], self.name_lens[idx]);
+            let span = new_names.push(s);
+            self.name_offsets[idx] = span.offset;
+            self.name_lens[idx] = span.len;
         }
 
         self.names = new_names;
         self.dead_name_bytes = 0;
+        self.shrink_to_fit();
     }
 
     #[inline]
     pub fn name(&self, entry_id: u32) -> &str {
-        self.names.get(self.name_spans[entry_id as usize])
+        let idx = entry_id as usize;
+        self.names.get_slice(self.name_offsets[idx], self.name_lens[idx])
     }
 
     #[inline]
@@ -531,7 +792,10 @@ impl SearchIndex {
             if self.parents[cidx] == NO_PARENT {
                 break;
             }
-            parts.push(self.names.get(self.name_spans[cidx]));
+            parts.push(
+                self.names
+                    .get_slice(self.name_offsets[cidx], self.name_lens[cidx]),
+            );
             cur = self.parents[cidx];
             depth_guard += 1;
         }
@@ -582,7 +846,7 @@ impl SearchIndex {
                 self.parents[idx] = NO_PARENT;
                 if self.flags[idx] & FLAG_DELETED == 0 {
                     self.flags[idx] |= FLAG_DELETED;
-                    self.dead_name_bytes += self.name_spans[idx].len as usize;
+                    self.dead_name_bytes += self.name_lens[idx] as usize;
                     self.free_list.push(idx as u32);
                     self.live_count = self.live_count.saturating_sub(1);
                 }
@@ -602,26 +866,66 @@ impl SearchIndex {
         if vol < self.extra_hardlinks.len() {
             self.extra_hardlinks[vol].clear();
         }
+        self.delta_log.get_mut().mark_full_rebuild();
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// Rough estimate of heap memory currently occupied by the index in bytes.
+    /// Accurate estimate of heap memory currently occupied by the index in bytes (including vector/map capacity).
     pub fn estimated_bytes(&self) -> usize {
-        self.names.byte_len()
-            + self.name_spans.len() * std::mem::size_of::<NameSpan>()
-            + self.parents.len() * 4
-            + self.first_child.len() * 4
-            + self.next_sibling.len() * 4
-            + self.sizes.len() * 8
-            + self.disk_sizes.len() * 8
-            + self.modified.len() * 8
-            + self.flags.len()
-            + self.volume_ids.len() * 2
-            + self.ext_hashes.len() * 4
+        self.names.allocated_bytes()
+            + self.name_offsets.capacity() * 4
+            + self.name_lens.capacity() * 2
+            + self.parents.capacity() * 4
+            + self.first_child.capacity() * 4
+            + self.next_sibling.capacity() * 4
+            + self.sizes.capacity() * 8
+            + self.disk_sizes.capacity() * 8
+            + self.modified.capacity() * 8
+            + self.flags.capacity()
+            + self.volume_ids.capacity() * 2
+            + self.ext_hashes.capacity() * 4
             + self
                 .frn_maps
                 .iter()
                 .map(|m| m.capacity() * 16)
                 .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+mod ram_tests {
+    use super::*;
+
+    #[test]
+    fn shrink_to_fit_reclaims_growth_slack() {
+        let mut idx = SearchIndex::with_capacity(16);
+        let vol = idx.add_volume(VolumeInfo {
+            id: 0,
+            root_label: "C:".into(),
+            volume_guid: String::new(),
+            journal_id: 0,
+            next_usn: 0,
+            root_entry_id: 0,
+            is_ntfs: true,
+        });
+        let root = idx.insert_entry(vol, Some(5), NO_PARENT, ".", 0, 0, FLAG_DIR);
+        for i in 0..50_000u64 {
+            let name = format!("project_module_{i:05}.rs");
+            idx.insert_entry(vol, Some(100 + i), root, &name, 1024 + i, 1_700_000_000, 0);
+        }
+        let before = idx.estimated_bytes();
+        idx.shrink_to_fit();
+        let after = idx.estimated_bytes();
+        assert!(after <= before, "after={after} before={before}");
+        let per_entry = after as f64 / idx.live_count as f64;
+        println!(
+            "sf-core RAM: {} entries -> before shrink {} KB, after shrink {} KB ({:.2} B/entry, ~{:.0} MB at 6M entries)",
+            idx.live_count,
+            before / 1024,
+            after / 1024,
+            per_entry,
+            (per_entry * 6_000_000.0) / (1024.0 * 1024.0)
+        );
+        assert!(per_entry < 95.0, "unexpected bloat: {per_entry:.2} B/entry");
     }
 }

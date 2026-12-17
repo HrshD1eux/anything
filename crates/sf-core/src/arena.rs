@@ -43,8 +43,13 @@ impl StringArena {
 
     #[inline]
     pub fn get(&self, span: NameSpan) -> &str {
-        let start = span.offset as usize;
-        let end = start + span.len as usize;
+        self.get_slice(span.offset, span.len)
+    }
+
+    #[inline]
+    pub fn get_slice(&self, offset: u32, len: u16) -> &str {
+        let start = offset as usize;
+        let end = start + len as usize;
         // SAFETY: only valid UTF-8 slices are pushed via `push`.
         unsafe { std::str::from_utf8_unchecked(&self.bytes[start..end]) }
     }
@@ -58,6 +63,14 @@ impl StringArena {
 
     pub fn byte_len(&self) -> usize {
         self.bytes.len()
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.bytes.shrink_to_fit();
     }
 
     pub fn clear(&mut self) {
@@ -126,6 +139,54 @@ pub fn write_lowercase_into(s: &str, out: &mut String) {
             }
         }
     }
+}
+
+/// Allocation-free case-insensitive substring check using SIMD `memchr2` on ASCII.
+#[inline]
+pub fn contains_ci(hay: &str, needle_lower: &str, scratch: &mut String) -> bool {
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        return find_ascii_ci(hay.as_bytes(), nb).is_some();
+    }
+    write_lowercase_into(hay, scratch);
+    memchr::memmem::find(scratch.as_bytes(), nb).is_some()
+}
+
+/// Zero-allocation SIMD ASCII case-insensitive substring search.
+/// `needle_lower` should already be ASCII lowercase.
+#[inline]
+pub fn find_ascii_ci(hay: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    let nlen = needle_lower.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    if hay.len() < nlen {
+        return None;
+    }
+    let first_lo = needle_lower[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let limit = hay.len() - nlen + 1;
+    let mut pos = 0usize;
+    let search = &hay[..limit];
+    while pos < limit {
+        let found = if first_lo == first_hi {
+            memchr::memchr(first_lo, &search[pos..])
+        } else {
+            memchr::memchr2(first_lo, first_hi, &search[pos..])
+        };
+        let Some(rel) = found else {
+            return None;
+        };
+        let abs = pos + rel;
+        if hay[abs..abs + nlen].eq_ignore_ascii_case(needle_lower) {
+            return Some(abs);
+        }
+        pos = abs + 1;
+    }
+    None
 }
 
 /// Allocation-free case-insensitive comparison optimized for ASCII filenames.

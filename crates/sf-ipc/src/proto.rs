@@ -5,7 +5,7 @@ use sf_query::{
 };
 
 pub const PIPE_NAME: &str = r"\\.\pipe\anything";
-pub const IPC_PROTOCOL_VERSION: u32 = 3;
+pub const IPC_PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IpcSearchModes {
@@ -114,6 +114,15 @@ impl From<SortDir> for IpcSortDir {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IpcExportFormat {
+    Csv,
+    Efu,
+    Txt,
+    M3u8,
+    Json,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum IpcRequest {
     Query {
@@ -125,6 +134,16 @@ pub enum IpcRequest {
         excludes: Vec<String>,
         offset: usize,
         limit: usize,
+    },
+    ExportQuery {
+        query: String,
+        sort_field: IpcSortField,
+        sort_dir: IpcSortDir,
+        fuzzy: bool,
+        modes: IpcSearchModes,
+        excludes: Vec<String>,
+        format: IpcExportFormat,
+        output_path: String,
     },
     DiskUsage {
         parent_entry_id: Option<u32>,
@@ -140,6 +159,11 @@ pub enum IpcRequest {
     GetIncludes,
     SetIncludes {
         paths: Vec<String>,
+    },
+    GetHttpConfig,
+    SetHttpConfig {
+        enabled: bool,
+        bind_addr: String,
     },
     Status,
     Ping,
@@ -270,6 +294,16 @@ pub enum IpcResponse {
     Includes {
         paths: Vec<String>,
         added_entries: usize,
+    },
+    Exported {
+        exported_count: usize,
+        elapsed_us: u64,
+        output_path: String,
+    },
+    HttpConfig {
+        enabled: bool,
+        bind_addr: String,
+        running: bool,
     },
     Pong,
     Error(String),

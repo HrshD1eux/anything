@@ -105,15 +105,15 @@
           </div>
           <div class="card">
             <h3>Rich Query Engine</h3>
-            <p>Supports boolean AND / OR / NOT, grouping, <code class="mono">ext:</code>, <code class="mono">size:</code>, <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">fuzzy:</code> (<code class="mono">nucleo-matcher</code>), regex, and scoped <code class="mono">content:</code> search.</p>
+            <p>Supports boolean logic, <code class="mono">ext:</code>, <code class="mono">size:</code>, <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">width:</code>/<code class="mono">height:</code>, <code class="mono">empty:</code>, <code class="mono">depth:</code>, <code class="mono">fuzzy:</code>, regex, and lock-free UTF-8/UTF-16 <code class="mono">content:</code> search.</p>
           </div>
           <div class="card">
-            <h3>Custom Quick Filters &amp; Excludes</h3>
-            <p>Ships with editable extension filter pills (<code class="mono">Excel</code>, <code class="mono">Word</code>, <code class="mono">PDF</code>, <code class="mono">Corel</code>, plus <code class="mono">+ Custom</code>) and default excludes for build/temp noise (<code class="mono">.git</code>, <code class="mono">node_modules</code>, <code class="mono">target</code>).</p>
+            <h3>Custom Quick Filters &amp; HTTP API</h3>
+            <p>Editable filter pills (<code class="mono">Excel</code>, <code class="mono">Word</code>, <code class="mono">PDF</code>, <code class="mono">Corel</code>, <code class="mono">+ Custom</code>), smart excludes, plus an opt-in <code class="mono">--http</code> LAN web/JSON search server.</p>
           </div>
           <div class="card">
             <h3>Keyboard-First Workflow</h3>
-            <p>Global show/hide hotkey (<code class="mono">Alt+Space</code>), single-instance tray behavior, multi-row selection, native <code class="mono">CF_HDROP</code> copy/drag-out, rename, Recycle Bin delete, and CSV/EFU/TXT export.</p>
+            <p>Global hotkey (<code class="mono">Alt+Space</code>), multi-row select, batch multi-rename + <code class="mono">Ctrl+Z</code> undo, <code class="mono">CF_HDROP</code> copy/drag-out, <code class="mono">Open Terminal Here</code>, and full streaming CSV/EFU/TXT/M3U8/JSON export.</p>
           </div>
         </div>
       </div>
@@ -171,8 +171,8 @@
         </div>
 
         <div class="note-box">
-          <strong>Honest Limitations:</strong>
-          Memory usage at ~6 million objects is roughly <strong>550–750 MB RAM</strong> (roughly 2x classic Win32-only C search tools) because the arena retains original UTF-8 strings, lowercased lookup buffers, and parent-child disk-usage adjacency. Raw <code class="mono">$MFT</code> / USN acceleration is Windows-specific; macOS and Linux builds use recursive directory walking (<code class="mono">--walk</code> or background daemon) without <code class="mono">FSEvents</code> / <code class="mono">fanotify</code> live watchers yet, and release binaries currently carry a self-issued code signing certificate (not a commercial EV/Developer ID cert).
+          <strong>Honest Engineering Trade-Offs:</strong>
+          After splitting padded name spans and trimming vector/map capacity (<code class="mono">shrink_to_fit()</code>), <code class="mono">sf-core</code> measures <strong>90.35 B/entry</strong> (~517 MB projected for 6M NTFS objects, storing full 64-bit logical &amp; physical sizes plus parent/sibling trees for instant O(depth) Disk Usage deltas — still ~1.5–2x compact Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
         </div>
       </div>
     </section>
@@ -216,7 +216,15 @@
               </tr>
               <tr>
                 <td><code class="mono">content:"TODO"</code></td>
-                <td>Stream file contents with <code class="mono">memchr</code> (up to 32 MB/file; skips cloud placeholders)</td>
+                <td>Lock-free streaming UTF-8 / UTF-16LE/BE search with <code class="mono">memchr</code> (up to 32 MB/file; skips cloud placeholders)</td>
+              </tr>
+              <tr>
+                <td><code class="mono">width:&gt;=1920 height:1080</code></td>
+                <td>Lock-free image dimension header filters (PNG, JPEG, GIF, BMP, WebP)</td>
+              </tr>
+              <tr>
+                <td><code class="mono">empty:</code> · <code class="mono">childcount:0</code> · <code class="mono">depth:&lt;=3</code> · <code class="mono">attrib:h</code></td>
+                <td>Instant in-memory structural, hierarchy depth, and file attribute filters</td>
               </tr>
             </tbody>
           </table>

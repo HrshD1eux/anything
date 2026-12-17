@@ -9,7 +9,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use parking_lot::RwLock;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use sf_core::arena::{cmp_str_ci, to_lowercase_fast, write_lowercase_into};
+use sf_core::arena::{cmp_str_ci, contains_ci, to_lowercase_fast, write_lowercase_into};
 use sf_core::{SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT};
 
 use crate::parser::{
@@ -129,11 +129,16 @@ impl MatchCtx {
     }
 }
 
+struct DiskPrecomp {
+    contents: Vec<(String, bool, bool)>,
+    dims: Option<(u32, u32)>,
+}
+
 #[derive(Clone, Copy)]
 enum ContentPolicy<'a> {
     InlineDisk,
     AssumeConst(bool),
-    Precomputed(&'a [(String, bool, bool)]),
+    Precomputed(&'a DiskPrecomp),
 }
 
 pub fn execute_query_ids(
@@ -212,6 +217,33 @@ pub fn execute_query_ids_with_lock(
     excludes: &[String],
     cancel: Option<&AtomicBool>,
 ) -> Option<CachedQueryIds> {
+    execute_query_ids_with_lock_cap(
+        lock,
+        query,
+        sort_field,
+        sort_dir,
+        fuzzy_mode,
+        modes,
+        excludes,
+        MAX_DISPLAY_HITS,
+        cancel,
+    )
+}
+
+/// Same as `execute_query_ids_with_lock`, with a caller-specified sort/result cap
+/// (`usize::MAX` for unlimited streaming exports).
+#[allow(clippy::too_many_arguments)]
+pub fn execute_query_ids_with_lock_cap(
+    lock: &RwLock<SearchIndex>,
+    query: &str,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    fuzzy_mode: bool,
+    modes: SearchModes,
+    excludes: &[String],
+    max_cap: usize,
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
     let t0 = Instant::now();
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -231,13 +263,14 @@ pub fn execute_query_ids_with_lock(
             ContentPolicy::InlineDisk,
             cancel,
         )?;
-        return finish_sort_cached(
+        return finish_sort_cached_cap(
             &idx,
             scored_ids,
             &expr,
             highlight_terms,
             sort_field,
             sort_dir,
+            max_cap,
             t0,
             cancel,
         );
@@ -246,6 +279,7 @@ pub fn execute_query_ids_with_lock(
     // Collect conservative candidate paths under read lock, then drop lock before ANY disk I/O!
     let mut content_needles: Vec<(String, String, bool)> = Vec::new();
     collect_content_needles(&expr, &mut content_needles);
+    let need_dims = expr_has_dims(&expr);
 
     let candidates: Vec<(u32, u32, PathBuf, bool, bool)> = {
         let idx = lock.read();
@@ -253,16 +287,17 @@ pub fn execute_query_ids_with_lock(
         raw_cands
             .into_iter()
             .map(|(id, score)| {
-                let flags = idx.flags[id as usize];
-                let eligible = (flags & FLAG_DIR == 0)
-                    && idx.sizes[id as usize] > 0
-                    && idx.sizes[id as usize] <= MAX_CONTENT_SCAN_BYTES;
+                let is_file = idx.flags[id as usize] & FLAG_DIR == 0;
+                let sz = idx.sizes[id as usize];
+                let content_ok =
+                    is_file && sz > 0 && sz <= MAX_CONTENT_SCAN_BYTES && !content_needles.is_empty();
+                let dims_ok = is_file && need_dims && sz > 8;
                 (
                     id,
                     score,
                     idx.full_path(id),
-                    eligible,
-                    true,
+                    content_ok,
+                    dims_ok,
                 )
             })
             .collect()
@@ -272,28 +307,34 @@ pub fn execute_query_ids_with_lock(
         return None;
     }
 
-    // Evaluate content filters completely outside the index lock.
-    let needle_results: Vec<(u32, u32, Vec<(String, bool, bool)>)> = candidates
+    // Evaluate content & image-header filters completely outside the index lock.
+    let disk_results: Vec<(u32, u32, DiskPrecomp)> = candidates
         .into_par_iter()
-        .filter_map(|(id, score, path, eligible, _)| {
+        .filter_map(|(id, score, path, content_ok, dims_ok)| {
             if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
                 return None;
             }
-            if !eligible || is_cloud_placeholder(&path) {
-                let flags: Vec<(String, bool, bool)> = content_needles
+            let cloud = (content_ok || dims_ok) && is_cloud_placeholder(&path);
+            let contents = if cloud || !content_ok {
+                content_needles
                     .iter()
                     .map(|(_, l, mc)| (l.clone(), *mc, false))
-                    .collect();
-                return Some((id, score, flags));
-            }
-            let flags: Vec<(String, bool, bool)> = content_needles
-                .iter()
-                .map(|(raw, lower, mc)| {
-                    let needle = if *mc { raw.as_bytes() } else { lower.as_bytes() };
-                    (lower.clone(), *mc, file_contains(&path, needle, *mc))
-                })
-                .collect();
-            Some((id, score, flags))
+                    .collect()
+            } else {
+                content_needles
+                    .iter()
+                    .map(|(raw, lower, mc)| {
+                        let needle = if *mc { raw.as_bytes() } else { lower.as_bytes() };
+                        (lower.clone(), *mc, file_contains(&path, needle, *mc))
+                    })
+                    .collect()
+            };
+            let dims = if cloud || !dims_ok {
+                None
+            } else {
+                read_image_dimensions(&path)
+            };
+            Some((id, score, DiskPrecomp { contents, dims }))
         })
         .collect();
 
@@ -304,7 +345,7 @@ pub fn execute_query_ids_with_lock(
     let idx = lock.read();
     let mut mctx = MatchCtx::new();
     let mut surviving: Vec<(u32, u32)> = Vec::new();
-    for (id, score, flags) in needle_results {
+    for (id, score, precomp) in disk_results {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return None;
         }
@@ -317,19 +358,20 @@ pub fn execute_query_ids_with_lock(
             id,
             &expr,
             &mut mctx,
-            ContentPolicy::Precomputed(&flags),
+            ContentPolicy::Precomputed(&precomp),
         ) {
             surviving.push((id, mctx.fuzzy_score));
         }
     }
 
-    finish_sort_cached(
+    finish_sort_cached_cap(
         &idx,
         surviving,
         &expr,
         highlight_terms,
         sort_field,
         sort_dir,
+        max_cap,
         t0,
         cancel,
     )
@@ -353,6 +395,15 @@ fn collect_content_needles(expr: &QueryExpr, out: &mut Vec<(String, String, bool
             }
         }
         QueryExpr::Pred(_) => {}
+    }
+}
+
+fn expr_has_dims(expr: &QueryExpr) -> bool {
+    match expr {
+        QueryExpr::Pred(FilterPred::Width { .. } | FilterPred::Height { .. }) => true,
+        QueryExpr::Not(inner) => expr_has_dims(inner),
+        QueryExpr::And(items) | QueryExpr::Or(items) => items.iter().any(expr_has_dims),
+        _ => false,
     }
 }
 
@@ -485,11 +536,36 @@ fn collect_scored_ids_in_memory(
 #[allow(clippy::too_many_arguments)]
 fn finish_sort_cached(
     index: &SearchIndex,
+    scored_ids: Vec<(u32, u32)>,
+    expr: &QueryExpr,
+    highlight_terms: Vec<String>,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    t0: Instant,
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
+    finish_sort_cached_cap(
+        index,
+        scored_ids,
+        expr,
+        highlight_terms,
+        sort_field,
+        sort_dir,
+        MAX_DISPLAY_HITS,
+        t0,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_sort_cached_cap(
+    index: &SearchIndex,
     mut scored_ids: Vec<(u32, u32)>,
     expr: &QueryExpr,
     highlight_terms: Vec<String>,
     sort_field: SortField,
     sort_dir: SortDir,
+    max_cap: usize,
     t0: Instant,
     cancel: Option<&AtomicBool>,
 ) -> Option<CachedQueryIds> {
@@ -498,12 +574,12 @@ fn finish_sort_cached(
 
     let matched_ids: Vec<u32> =
         if has_fuzzy && sort_field == SortField::Name && sort_dir == SortDir::Asc {
-            if scored_ids.len() > MAX_DISPLAY_HITS {
-                scored_ids.select_nth_unstable_by(MAX_DISPLAY_HITS, |a, b| {
+            if scored_ids.len() > max_cap {
+                scored_ids.select_nth_unstable_by(max_cap, |a, b| {
                     b.1.cmp(&a.1)
                         .then_with(|| cmp_str_ci(index.name(a.0), index.name(b.0)))
                 });
-                scored_ids.truncate(MAX_DISPLAY_HITS);
+                scored_ids.truncate(max_cap);
             }
             scored_ids.par_sort_unstable_by(|a, b| {
                 b.1.cmp(&a.1)
@@ -512,7 +588,7 @@ fn finish_sort_cached(
             scored_ids.into_iter().map(|(id, _)| id).collect()
         } else {
             let mut ids: Vec<u32> = scored_ids.into_iter().map(|(id, _)| id).collect();
-            sort_matches_capped(index, &mut ids, sort_field, sort_dir, MAX_DISPLAY_HITS);
+            sort_matches_capped(index, &mut ids, sort_field, sort_dir, max_cap);
             ids
         };
 
@@ -751,14 +827,17 @@ fn eval_pred(
             match_path,
             whole_word,
         } => {
-            let needle = if *match_case {
-                raw.as_bytes()
-            } else {
-                lower.as_bytes()
-            };
             if *match_path {
                 let full = index.full_path(id);
                 let full_s = full.to_string_lossy();
+                if !*match_case && !*whole_word {
+                    return contains_ci(&full_s, lower, &mut mctx.lower_buf);
+                }
+                let needle = if *match_case {
+                    raw.as_bytes()
+                } else {
+                    lower.as_bytes()
+                };
                 let hay = if *match_case {
                     full_s.as_bytes()
                 } else {
@@ -772,6 +851,14 @@ fn eval_pred(
                 }
             } else {
                 let name = index.name(id);
+                if !*match_case && !*whole_word {
+                    return contains_ci(name, lower, &mut mctx.lower_buf);
+                }
+                let needle = if *match_case {
+                    raw.as_bytes()
+                } else {
+                    lower.as_bytes()
+                };
                 let hay = if *match_case {
                     name.as_bytes()
                 } else {
@@ -813,17 +900,94 @@ fn eval_pred(
             if *match_case {
                 full_s.contains(raw.as_str())
             } else {
-                write_lowercase_into(&full_s, &mut mctx.lower_buf);
-                mctx.lower_buf.contains(lower.as_str())
+                contains_ci(&full_s, lower, &mut mctx.lower_buf)
             }
         }
+        FilterPred::Empty => {
+            if index.flags[idx] & FLAG_DIR != 0 {
+                index.first_child[idx] == NO_PARENT
+            } else {
+                index.sizes[idx] == 0
+            }
+        }
+        FilterPred::ChildCount { op, count } => {
+            if index.flags[idx] & FLAG_DIR == 0 {
+                return false;
+            }
+            let mut n = 0u32;
+            let mut cur = index.first_child[idx];
+            while cur != NO_PARENT {
+                let cidx = cur as usize;
+                if cidx >= index.len() {
+                    break;
+                }
+                if index.flags[cidx] & FLAG_DELETED == 0 {
+                    n += 1;
+                }
+                cur = index.next_sibling[cidx];
+            }
+            cmp_u64(n as u64, *op, *count as u64)
+        }
+        FilterPred::Depth { op, depth } => {
+            let mut d = 0u32;
+            let mut cur = index.parents[idx];
+            while cur != NO_PARENT && d < 256 {
+                let cidx = cur as usize;
+                if cidx >= index.len() || index.parents[cidx] == NO_PARENT {
+                    break;
+                }
+                d += 1;
+                cur = index.parents[cidx];
+            }
+            cmp_u64(d as u64, *op, *depth as u64)
+        }
+        FilterPred::Attribs { mask } => (index.flags[idx] & *mask) == *mask,
+        FilterPred::Width { op, px } => match policy {
+            ContentPolicy::AssumeConst(v) => v,
+            ContentPolicy::Precomputed(pre) => pre
+                .dims
+                .map(|(w, _)| cmp_u64(w as u64, *op, *px as u64))
+                .unwrap_or(false),
+            ContentPolicy::InlineDisk => {
+                if index.flags[idx] & FLAG_DIR != 0 {
+                    return false;
+                }
+                let path = index.full_path(id);
+                if is_cloud_placeholder(&path) {
+                    return false;
+                }
+                read_image_dimensions(&path)
+                    .map(|(w, _)| cmp_u64(w as u64, *op, *px as u64))
+                    .unwrap_or(false)
+            }
+        },
+        FilterPred::Height { op, px } => match policy {
+            ContentPolicy::AssumeConst(v) => v,
+            ContentPolicy::Precomputed(pre) => pre
+                .dims
+                .map(|(_, h)| cmp_u64(h as u64, *op, *px as u64))
+                .unwrap_or(false),
+            ContentPolicy::InlineDisk => {
+                if index.flags[idx] & FLAG_DIR != 0 {
+                    return false;
+                }
+                let path = index.full_path(id);
+                if is_cloud_placeholder(&path) {
+                    return false;
+                }
+                read_image_dimensions(&path)
+                    .map(|(_, h)| cmp_u64(h as u64, *op, *px as u64))
+                    .unwrap_or(false)
+            }
+        },
         FilterPred::Content {
             raw,
             lower,
             match_case,
         } => match policy {
             ContentPolicy::AssumeConst(v) => v,
-            ContentPolicy::Precomputed(list) => list
+            ContentPolicy::Precomputed(pre) => pre
+                .contents
                 .iter()
                 .find(|(l, mc, _)| l == lower && mc == match_case)
                 .map(|(_, _, ok)| *ok)
@@ -954,7 +1118,13 @@ fn file_contains(path: &Path, needle: &[u8], match_case: bool) -> bool {
     let overlap = needle.len().saturating_sub(1);
     let mut buf = vec![0u8; 64 * 1024 + overlap];
     let mut carry = 0usize;
+    let mut is_utf16_le = false;
+    let mut is_utf16_be = false;
+    let mut first_chunk = true;
+    let mut utf16_scratch: Vec<u8> = Vec::new();
 
+    // If needle is non-empty UTF-8, also build its UTF-16LE/BE byte needle for fast BOM/no-BOM match?
+    // Decoding UTF-16 chunks directly via `String::from_utf16_lossy` handles both ASCII and non-ASCII needles accurately.
     loop {
         let Ok(n) = f.read(&mut buf[carry..]) else {
             return false;
@@ -963,6 +1133,59 @@ fn file_contains(path: &Path, needle: &[u8], match_case: bool) -> bool {
             return false;
         }
         let total = carry + n;
+        if first_chunk {
+            first_chunk = false;
+            if total >= 2 {
+                if buf[0] == 0xFF && buf[1] == 0xFE {
+                    is_utf16_le = true;
+                } else if buf[0] == 0xFE && buf[1] == 0xFF {
+                    is_utf16_be = true;
+                } else if total >= 8
+                    && buf[1] == 0
+                    && buf[3] == 0
+                    && buf[5] == 0
+                    && buf[0].is_ascii_graphic()
+                {
+                    is_utf16_le = true;
+                }
+            }
+        }
+
+        if is_utf16_le || is_utf16_be {
+            let mut u16_words = Vec::with_capacity(total / 2);
+            let even = total & !1;
+            for pair in buf[..even].chunks_exact(2) {
+                let w = if is_utf16_le {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                };
+                u16_words.push(w);
+            }
+            let decoded = String::from_utf16_lossy(&u16_words);
+            utf16_scratch.extend_from_slice(decoded.as_bytes());
+            if !match_case {
+                for b in &mut utf16_scratch {
+                    *b = b.to_ascii_lowercase();
+                }
+            }
+            if finder.find(&utf16_scratch).is_some() {
+                return true;
+            }
+            let keep = utf16_scratch.len().min(overlap);
+            let start = utf16_scratch.len() - keep;
+            utf16_scratch.copy_within(start.., 0);
+            utf16_scratch.truncate(keep);
+
+            if even < total {
+                buf[0] = buf[even];
+                carry = 1;
+            } else {
+                carry = 0;
+            }
+            continue;
+        }
+
         if !match_case {
             for b in &mut buf[carry..total] {
                 *b = b.to_ascii_lowercase();
@@ -978,6 +1201,103 @@ fn file_contains(path: &Path, needle: &[u8], match_case: bool) -> bool {
             carry = total;
         }
     }
+}
+
+/// Reads up to 64 KB from an image header (`PNG`, `JPEG`, `GIF`, `BMP`, `WebP`)
+/// to extract `(width, height)` without decoding pixel payloads.
+fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let ext = path.extension().and_then(|s| s.to_str())?.to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp"
+    ) {
+        return None;
+    }
+    let mut f = File::open(path).ok()?;
+    let mut buf = [0u8; 65_536];
+    let n = f.read(&mut buf).ok()?;
+    let b = &buf[..n];
+
+    // PNG
+    if n >= 24 && b.starts_with(b"\x89PNG\r\n\x1a\n") && &b[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
+        let h = u32::from_be_bytes([b[20], b[21], b[22], b[23]]);
+        return Some((w, h));
+    }
+    // GIF
+    if n >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([b[6], b[7]]) as u32;
+        let h = u16::from_le_bytes([b[8], b[9]]) as u32;
+        return Some((w, h));
+    }
+    // BMP
+    if n >= 26 && b.starts_with(b"BM") {
+        let dib_sz = u32::from_le_bytes([b[14], b[15], b[16], b[17]]);
+        if dib_sz >= 12 {
+            let w = i32::from_le_bytes([b[18], b[19], b[20], b[21]]).unsigned_abs();
+            let h = i32::from_le_bytes([b[22], b[23], b[24], b[25]]).unsigned_abs();
+            return Some((w, h));
+        }
+    }
+    // WebP
+    if n >= 30 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        let chunk = &b[12..16];
+        if chunk == b"VP8X" && n >= 30 {
+            let w = 1 + (b[24] as u32 | ((b[25] as u32) << 8) | ((b[26] as u32) << 16));
+            let h = 1 + (b[27] as u32 | ((b[28] as u32) << 8) | ((b[29] as u32) << 16));
+            return Some((w, h));
+        }
+        if chunk == b"VP8 " && n >= 30 && b[23] == 0x9d && b[24] == 0x01 && b[25] == 0x2a {
+            let w = u16::from_le_bytes([b[26], b[27]]) as u32 & 0x3fff;
+            let h = u16::from_le_bytes([b[28], b[29]]) as u32 & 0x3fff;
+            return Some((w, h));
+        }
+        if chunk == b"VP8L" && n >= 25 && b[20] == 0x2f {
+            let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
+            let w = (bits & 0x3fff) + 1;
+            let h = ((bits >> 14) & 0x3fff) + 1;
+            return Some((w, h));
+        }
+    }
+    // JPEG
+    if n >= 4 && b[0] == 0xFF && b[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < n {
+            if b[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < n && b[i] == 0xFF {
+                i += 1;
+            }
+            if i >= n {
+                break;
+            }
+            let marker = b[i];
+            i += 1;
+            if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+                continue;
+            }
+            if i + 2 > n {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+            if matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            ) && i + 7 <= n
+            {
+                let h = u16::from_be_bytes([b[i + 3], b[i + 4]]) as u32;
+                let w = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
+                return Some((w, h));
+            }
+            if seg_len < 2 {
+                break;
+            }
+            i += seg_len;
+        }
+    }
+    None
 }
 
 #[inline]
@@ -1286,6 +1606,142 @@ mod tests {
         assert_eq!(hash_dupes.total_groups, 1);
         assert_eq!(hash_dupes.groups[0].items.len(), 2);
         assert!(hash_dupes.groups[0].hash_hex.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incremental_folder_totals_deltas_match_full_rebuild() {
+        let mut idx = SearchIndex::with_capacity(32);
+        let vol = idx.add_volume(VolumeInfo {
+            id: 0,
+            root_label: "C:".into(),
+            volume_guid: String::new(),
+            journal_id: 0,
+            next_usn: 0,
+            root_entry_id: 0,
+            is_ntfs: true,
+        });
+        let root = idx.insert_entry(vol, Some(5), NO_PARENT, ".", 0, 0, FLAG_DIR);
+        let d1 = idx.insert_entry(vol, Some(10), root, "src", 0, 0, FLAG_DIR);
+        let d2 = idx.insert_entry(vol, Some(11), root, "dst", 0, 0, FLAG_DIR);
+        let f1 = idx.insert_entry(vol, Some(12), d1, "a.rs", 1000, 10, 0);
+        idx.insert_entry(vol, Some(13), d2, "b.rs", 500, 10, 0);
+
+        let mut inc_totals = compute_all_folder_totals(&idx);
+
+        // 1. Insert new file into d1
+        let f2 = idx.insert_entry(vol, Some(14), d1, "c.rs", 250, 20, 0);
+        // 2. Resize existing file f1
+        idx.set_entry_metadata(f1, 2200, 2200, 30, 0);
+        // 3. Move f2 from d1 -> d2
+        idx.rename_entry(f2, d2, "c_moved.rs");
+        // 4. Create subfolder under d1, put file inside, then delete subfolder tree
+        let sub = idx.insert_entry(vol, Some(15), d1, "sub", 0, 40, FLAG_DIR);
+        idx.insert_entry(vol, Some(16), sub, "tmp.bin", 900, 40, 0);
+        idx.mark_deleted_tree(sub);
+
+        let (needs_full, _, deltas) = idx.delta_log.lock().take_for_sync(idx.revision);
+        assert!(!needs_full);
+        assert!(!deltas.ancestor_deltas.is_empty());
+        inc_totals.apply_deltas(&idx, &deltas);
+
+        let exact_totals = compute_all_folder_totals(&idx);
+        assert_eq!(inc_totals.total_bytes, exact_totals.total_bytes);
+        for check_dir in [root, d1, d2] {
+            assert_eq!(
+                inc_totals.folder_sizes[check_dir as usize],
+                exact_totals.folder_sizes[check_dir as usize],
+                "size mismatch on dir {check_dir}"
+            );
+            assert_eq!(
+                inc_totals.item_counts[check_dir as usize],
+                exact_totals.item_counts[check_dir as usize],
+                "item count mismatch on dir {check_dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn property_filters_width_height_depth_childcount_empty_attrib_and_utf16_content() {
+        let dir = std::env::temp_dir().join("sf_query_props_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Write a minimal 16x9 PNG header (signature + IHDR chunk)
+        let img_path = dir.join("banner.png");
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&9u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(&img_path, &png).unwrap();
+
+        // Write a UTF-16LE BOM text file
+        let u16_path = dir.join("unicode.reg");
+        let mut u16_bytes = vec![0xFFu8, 0xFEu8];
+        for cu in "Windows Registry\r\nHello UTF16 Needle".encode_utf16() {
+            u16_bytes.extend_from_slice(&cu.to_le_bytes());
+        }
+        std::fs::write(&u16_path, &u16_bytes).unwrap();
+
+        let mut idx = SearchIndex::with_capacity(16);
+        let vol = idx.add_volume(VolumeInfo {
+            id: 0,
+            root_label: dir.to_string_lossy().into_owned(),
+            volume_guid: String::new(),
+            journal_id: 0,
+            next_usn: 0,
+            root_entry_id: 0,
+            is_ntfs: false,
+        });
+        let root = idx.insert_entry(vol, None, NO_PARENT, ".", 0, 0, FLAG_DIR);
+        let sub = idx.insert_entry(vol, None, root, "assets", 0, 1, FLAG_DIR);
+        idx.insert_entry(vol, None, root, "empty_dir", 0, 1, FLAG_DIR);
+        idx.insert_entry(vol, None, root, ".hidden_cfg", 12, 1, sf_core::FLAG_HIDDEN);
+        idx.insert_entry(vol, None, sub, "banner.png", png.len() as u64, 1, 0);
+        idx.insert_entry(vol, None, sub, "unicode.reg", u16_bytes.len() as u64, 1, 0);
+
+        let lock = RwLock::new(idx);
+
+        // Copy banner.png into dir/assets so full_path resolves cleanly
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::rename(&img_path, dir.join("assets").join("banner.png")).unwrap();
+        std::fs::rename(&u16_path, dir.join("assets").join("unicode.reg")).unwrap();
+
+        let w_res = execute_query_ids_with_lock(
+            &lock,
+            "width:16 height:=9",
+            SortField::Name,
+            SortDir::Asc,
+            false,
+            SearchModes::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(w_res.total_hits, 1);
+
+        let u16_res = execute_query_ids_with_lock(
+            &lock,
+            "content:\"utf16 needle\"",
+            SortField::Name,
+            SortDir::Asc,
+            false,
+            SearchModes::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(u16_res.total_hits, 1);
+
+        let idx_guard = lock.read();
+        assert_eq!(execute_query(&idx_guard, "empty: dir:", &QueryOptions::default(), None).total_hits, 1);
+        assert_eq!(execute_query(&idx_guard, "childcount:=2", &QueryOptions::default(), None).total_hits, 1);
+        assert_eq!(execute_query(&idx_guard, "depth:1", &QueryOptions::default(), None).total_hits, 2);
+        assert_eq!(execute_query(&idx_guard, "attrib:h", &QueryOptions::default(), None).total_hits, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

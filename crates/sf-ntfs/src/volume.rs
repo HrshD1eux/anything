@@ -3,6 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use sf_core::{
     filetime_to_unix_secs, SearchIndex, VolumeInfo, FLAG_DIR, FLAG_HIDDEN, FLAG_SYSTEM, NO_PARENT,
 };
@@ -451,16 +452,18 @@ fn scan_raw_mft_streaming(
                         extent.vcn_byte_offset + pos_in_extent - carry.len() as u64;
                     let rec_idx = record_byte_start / record_size as u64;
                     carry.extend_from_slice(&slice[..needed]);
-                    process_parsed_record(
-                        rec_idx,
-                        &mut carry,
-                        index,
-                        vol_id,
-                        &mut pending_parents,
-                        &mut ext_records,
-                        &mut base_orphan_meta,
-                        &mut inserted,
-                    );
+                    if let Some(parsed) = parse_mft_record(rec_idx, &mut carry) {
+                        process_parsed_record(
+                            rec_idx,
+                            parsed,
+                            index,
+                            vol_id,
+                            &mut pending_parents,
+                            &mut ext_records,
+                            &mut base_orphan_meta,
+                            &mut inserted,
+                        );
+                    }
                     carry.clear();
                     slice_pos = needed;
                 } else {
@@ -474,14 +477,19 @@ fn scan_raw_mft_streaming(
                 slice_pos + ((slice.len() - slice_pos) / record_size) * record_size;
             let base_vcn = extent.vcn_byte_offset + pos_in_extent + slice_pos as u64;
 
-            for (i, rec_slice) in slice[slice_pos..aligned_end]
-                .chunks_exact_mut(record_size)
+            let parsed_batch: Vec<(u64, ParsedMftRecord)> = slice[slice_pos..aligned_end]
+                .par_chunks_exact_mut(record_size)
                 .enumerate()
-            {
-                let rec_idx = (base_vcn + (i * record_size) as u64) / record_size as u64;
+                .filter_map(|(i, rec_slice)| {
+                    let rec_idx = (base_vcn + (i * record_size) as u64) / record_size as u64;
+                    parse_mft_record(rec_idx, rec_slice).map(|p| (rec_idx, p))
+                })
+                .collect();
+
+            for (rec_idx, parsed) in parsed_batch {
                 process_parsed_record(
                     rec_idx,
-                    rec_slice,
+                    parsed,
                     index,
                     vol_id,
                     &mut pending_parents,
@@ -602,6 +610,7 @@ fn scan_raw_mft_streaming(
             index.link_child(entry_id, parent_id);
         }
     }
+    index.shrink_to_fit();
 
     Ok(inserted)
 }
@@ -609,7 +618,7 @@ fn scan_raw_mft_streaming(
 #[inline]
 fn process_parsed_record(
     rec_idx: u64,
-    rec_slice: &mut [u8],
+    parsed: ParsedMftRecord,
     index: &mut SearchIndex,
     vol_id: u16,
     pending_parents: &mut Vec<(u32, u64)>,
@@ -617,9 +626,6 @@ fn process_parsed_record(
     base_orphan_meta: &mut rustc_hash::FxHashMap<u64, (bool, bool, i64, Option<u64>, Option<u64>)>,
     inserted: &mut usize,
 ) {
-    let Some(parsed) = parse_mft_record(rec_idx, rec_slice) else {
-        return;
-    };
     if parsed.base_frn != 0 && parsed.base_frn != rec_idx {
         ext_records.push(parsed);
         return;

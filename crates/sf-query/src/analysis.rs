@@ -7,7 +7,9 @@ use std::time::Instant;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sf_core::arena::fnv1a_64_ci;
-use sf_core::{query_volume_space_bytes, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT};
+use sf_core::{
+    query_volume_space_bytes, FolderDeltaBatch, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT,
+};
 
 use crate::exec::{collect_matching_file_ids, is_cloud_placeholder};
 
@@ -23,6 +25,48 @@ pub struct CachedFolderTotals {
     pub folder_sizes: Vec<u64>,
     pub item_counts: Vec<u32>,
     pub total_bytes: u64,
+    pub sync_revision: u64,
+}
+
+impl CachedFolderTotals {
+    /// Applies an incremental ancestor delta batch from `SearchIndex` in O(touched folders).
+    pub fn apply_deltas(&mut self, index: &SearchIndex, batch: &FolderDeltaBatch) {
+        let n = index.len();
+        if self.folder_sizes.len() < n {
+            self.folder_sizes.resize(n, 0);
+            self.item_counts.resize(n, 0);
+        }
+        if batch.global_bytes_delta > 0 {
+            self.total_bytes = self
+                .total_bytes
+                .saturating_add(batch.global_bytes_delta as u64);
+        } else if batch.global_bytes_delta < 0 {
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub((-batch.global_bytes_delta) as u64);
+        }
+
+        for (&anc_id, &(bytes_delta, items_delta)) in &batch.ancestor_deltas {
+            let cidx = anc_id as usize;
+            if cidx >= n {
+                continue;
+            }
+            if bytes_delta > 0 {
+                self.folder_sizes[cidx] =
+                    self.folder_sizes[cidx].saturating_add(bytes_delta as u64);
+            } else if bytes_delta < 0 {
+                self.folder_sizes[cidx] =
+                    self.folder_sizes[cidx].saturating_sub((-bytes_delta) as u64);
+            }
+            if items_delta > 0 {
+                self.item_counts[cidx] = self.item_counts[cidx].saturating_add(items_delta as u32);
+            } else if items_delta < 0 {
+                self.item_counts[cidx] =
+                    self.item_counts[cidx].saturating_sub((-items_delta) as u32);
+            }
+        }
+        self.sync_revision = index.revision;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -154,10 +198,12 @@ pub fn compute_all_folder_totals(index: &SearchIndex) -> CachedFolderTotals {
         }
     }
 
+    index.delta_log.lock().reset_at(index.revision);
     CachedFolderTotals {
         folder_sizes,
         item_counts,
         total_bytes,
+        sync_revision: index.revision,
     }
 }
 
@@ -353,7 +399,9 @@ pub fn collect_duplicate_size_candidates(
         let wb = b.0.saturating_mul(b.1.len() as u64 - 1);
         wb.cmp(&wa)
     });
-    candidate_groups.truncate(max_groups);
+    if max_groups > 0 {
+        candidate_groups.truncate(max_groups);
+    }
 
     let materialized = candidate_groups
         .into_iter()
@@ -497,12 +545,14 @@ pub fn finalize_duplicates(
                 }
             }
 
-            if groups.len() >= max_groups {
+            if max_groups > 0 && groups.len() >= max_groups {
                 break;
             }
         }
         groups.sort_unstable_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
-        groups.truncate(max_groups);
+        if max_groups > 0 {
+            groups.truncate(max_groups);
+        }
     }
 
     let total_wasted_bytes = groups.iter().map(|g| g.wasted_bytes).sum();

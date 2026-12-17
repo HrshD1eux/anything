@@ -391,13 +391,7 @@ pub fn apply_usn_batch(
         if !updates.is_empty() {
             let mut idx = index.write();
             for (id, size, disk_size, mtime, flags) in updates {
-                if idx.is_live(id) {
-                    idx.sizes[id as usize] = size;
-                    idx.disk_sizes[id as usize] = disk_size;
-                    idx.modified[id as usize] = mtime;
-                    idx.flags[id as usize] = flags;
-                    idx.revision = idx.revision.wrapping_add(1);
-                }
+                idx.set_entry_metadata(id, size, disk_size, mtime, flags);
             }
         }
     }

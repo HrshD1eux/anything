@@ -5,13 +5,9 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use anyhow::Result;
 use parking_lot::RwLock;
-#[cfg(windows)]
 use rustc_hash::FxHashMap;
 use sf_core::{SearchIndex, VolumeInfo, FLAG_DIR, NO_PARENT};
-#[cfg(windows)]
 use tracing::{debug, warn};
-#[cfg(not(windows))]
-use tracing::debug;
 #[cfg(windows)]
 use windows::core::PCWSTR;
 #[cfg(windows)]
@@ -156,6 +152,7 @@ pub fn index_directory_walk_with_id(
         }
     }
 
+    index.shrink_to_fit();
     debug!(root = %root_label, entries = count, "directory walk indexed");
     Ok((
         ScanStats {
@@ -186,19 +183,170 @@ pub fn index_directory_walk(index: &mut SearchIndex, root: &Path) -> Result<Scan
 
 #[cfg(not(windows))]
 pub fn spawn_directory_watcher(
-    _index: Arc<RwLock<SearchIndex>>,
+    index: Arc<RwLock<SearchIndex>>,
     volume_id: u16,
-    _root: PathBuf,
+    root: PathBuf,
     stop_flag: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name(format!("dir-watcher-{volume_id}"))
         .spawn(move || {
+            use notify::{
+                event::{ModifyKind, RenameMode},
+                Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+            };
+
+            let canonical = std::fs::canonicalize(&root).unwrap_or(root);
+            let mut path_map = build_rel_path_map(&index.read(), volume_id);
+            let root_entry_id = index.read().volumes[volume_id as usize].root_entry_id;
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let Ok(mut watcher) = RecommendedWatcher::new(
+                move |res| {
+                    let _ = tx.send(res);
+                },
+                Config::default(),
+            ) else {
+                warn!(path = %canonical.display(), "notify watcher initialization failed");
+                return;
+            };
+
+            if let Err(e) = watcher.watch(&canonical, RecursiveMode::Recursive) {
+                warn!(path = %canonical.display(), error = %e, "notify watch failed");
+                return;
+            }
+
+            let mut pending_from_rel: Option<String> = None;
+
             while !stop_flag.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                let ev = match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                    Ok(Ok(event)) => event,
+                    Ok(Err(e)) => {
+                        debug!(error = %e, "notify watcher event error");
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+
+                match ev.kind {
+                    EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+                        if ev.paths.len() >= 2 =>
+                    {
+                        let old_rel = rel_key_from_path(&canonical, &ev.paths[0]);
+                        let new_path = &ev.paths[1];
+                        let new_rel = rel_key_from_path(&canonical, new_path);
+                        let new_name = new_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let parent_id = resolve_parent_id(&path_map, root_entry_id, &new_rel);
+                        if let Some(id) = path_map.remove(&old_rel) {
+                            index.write().rename_entry(id, parent_id, &new_name);
+                            path_map.insert(new_rel, id);
+                        } else if !new_name.is_empty() {
+                            insert_or_update_walked(
+                                &index,
+                                volume_id,
+                                parent_id,
+                                &new_name,
+                                new_path,
+                                new_rel,
+                                &mut path_map,
+                            );
+                        }
+                    }
+                    EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                        if let Some(p) = ev.paths.first() {
+                            pending_from_rel = Some(rel_key_from_path(&canonical, p));
+                        }
+                    }
+                    EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+                        if let Some(new_path) = ev.paths.first() {
+                            let new_rel = rel_key_from_path(&canonical, new_path);
+                            let new_name = new_path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let parent_id = resolve_parent_id(&path_map, root_entry_id, &new_rel);
+                            if let Some(old_rel) = pending_from_rel.take() {
+                                if let Some(id) = path_map.remove(&old_rel) {
+                                    index.write().rename_entry(id, parent_id, &new_name);
+                                    path_map.insert(new_rel, id);
+                                    continue;
+                                }
+                            }
+                            if !new_name.is_empty() {
+                                insert_or_update_walked(
+                                    &index,
+                                    volume_id,
+                                    parent_id,
+                                    &new_name,
+                                    new_path,
+                                    new_rel,
+                                    &mut path_map,
+                                );
+                            }
+                        }
+                    }
+                    EventKind::Remove(_) => {
+                        for p in &ev.paths {
+                            let rel_key = rel_key_from_path(&canonical, p);
+                            if let Some(id) = path_map.remove(&rel_key) {
+                                index.write().mark_deleted_tree(id);
+                                let sub_prefix = format!("{rel_key}/");
+                                path_map.retain(|k, _| !k.starts_with(&sub_prefix));
+                            }
+                        }
+                    }
+                    EventKind::Create(_) | EventKind::Modify(_) => {
+                        for p in &ev.paths {
+                            let rel_key = rel_key_from_path(&canonical, p);
+                            if rel_key.is_empty() {
+                                continue;
+                            }
+                            if !p.exists() {
+                                if let Some(id) = path_map.remove(&rel_key) {
+                                    index.write().mark_deleted_tree(id);
+                                    let sub_prefix = format!("{rel_key}/");
+                                    path_map.retain(|k, _| !k.starts_with(&sub_prefix));
+                                }
+                                continue;
+                            }
+                            let name = p
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            if !name.is_empty() {
+                                let parent_id =
+                                    resolve_parent_id(&path_map, root_entry_id, &rel_key);
+                                insert_or_update_walked(
+                                    &index,
+                                    volume_id,
+                                    parent_id,
+                                    &name,
+                                    p,
+                                    rel_key,
+                                    &mut path_map,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                index.write().compact_if_needed();
             }
         })
         .expect("spawn directory watcher")
+}
+
+#[cfg(not(windows))]
+fn rel_key_from_path(root: &Path, full: &Path) -> String {
+    full.strip_prefix(root)
+        .unwrap_or(full)
+        .to_string_lossy()
+        .trim_start_matches('/')
+        .to_string()
 }
 
 /// Spawns a live `ReadDirectoryChangesW` watcher for a walked/non-NTFS directory tree.
@@ -331,13 +479,13 @@ pub fn spawn_directory_watcher(
         .expect("spawn directory watcher")
 }
 
-#[cfg(windows)]
 fn build_rel_path_map(index: &SearchIndex, volume_id: u16) -> FxHashMap<String, u32> {
     let mut map = FxHashMap::default();
     let root_id = index.volumes[volume_id as usize].root_entry_id;
+    let sep = if cfg!(windows) { '\\' } else { '/' };
     let prefix = index.volumes[volume_id as usize]
         .root_label
-        .trim_end_matches('\\');
+        .trim_end_matches(sep);
 
     for idx in 0..index.len() {
         let id = idx as u32;
@@ -346,11 +494,12 @@ fn build_rel_path_map(index: &SearchIndex, volume_id: u16) -> FxHashMap<String, 
         }
         let full = index.full_path(id);
         let full_s = full.to_string_lossy();
-        let rel = full_s
-            .strip_prefix(prefix)
-            .unwrap_or(&full_s)
-            .trim_start_matches('\\')
-            .to_ascii_lowercase();
+        let raw_rel = full_s.strip_prefix(prefix).unwrap_or(&full_s).trim_start_matches(sep);
+        let rel = if cfg!(windows) {
+            raw_rel.to_ascii_lowercase()
+        } else {
+            raw_rel.to_string()
+        };
         if !rel.is_empty() {
             map.insert(rel, id);
         }
@@ -464,13 +613,13 @@ fn apply_dir_changes(
     index.write().compact_if_needed();
 }
 
-#[cfg(windows)]
 fn resolve_parent_id(
     path_map: &FxHashMap<String, u32>,
     root_entry_id: u32,
     rel_key: &str,
 ) -> u32 {
-    match rel_key.rfind('\\') {
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    match rel_key.rfind(sep) {
         Some(pos) => {
             let parent_rel = &rel_key[..pos];
             path_map.get(parent_rel).copied().unwrap_or(root_entry_id)
@@ -479,7 +628,6 @@ fn resolve_parent_id(
     }
 }
 
-#[cfg(windows)]
 fn insert_or_update_walked(
     index: &Arc<RwLock<SearchIndex>>,
     volume_id: u16,
@@ -505,10 +653,7 @@ fn insert_or_update_walked(
     let mut idx = index.write();
     if let Some(&existing) = path_map.get(&rel_key) {
         if idx.is_live(existing) {
-            idx.sizes[existing as usize] = size;
-            idx.modified[existing as usize] = mtime;
-            idx.flags[existing as usize] = flags;
-            idx.revision = idx.revision.wrapping_add(1);
+            idx.set_entry_metadata(existing, size, size, mtime, flags);
             return;
         }
     }

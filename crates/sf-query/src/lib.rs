@@ -8,8 +8,9 @@ pub use analysis::{
     DupeCandidate, DupeMode, DuplicateGroup, DuplicateItem, DuplicateOutput,
 };
 pub use exec::{
-    execute_query, execute_query_ids, execute_query_ids_with_lock, execute_query_ids_with_modes,
-    is_cloud_placeholder, materialize_rows, CachedQueryIds, QueryOptions, QueryOutput, ResultRow,
-    SortDir, SortField, MAX_DISPLAY_HITS,
+    execute_query, execute_query_ids, execute_query_ids_with_lock,
+    execute_query_ids_with_lock_cap, execute_query_ids_with_modes, is_cloud_placeholder,
+    materialize_rows, CachedQueryIds, QueryOptions, QueryOutput, ResultRow, SortDir, SortField,
+    MAX_DISPLAY_HITS,
 };
 pub use parser::{parse_query, parse_query_with_options, QueryExpr, SearchModes};

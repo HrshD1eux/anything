@@ -3,19 +3,21 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use parking_lot::Mutex;
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
 
-use crate::arena::{NameSpan, StringArena};
-use crate::index::{SearchIndex, VolumeInfo};
+use crate::arena::StringArena;
+use crate::index::{FolderDeltaBatch, FolderDeltaLog, SearchIndex, VolumeInfo};
 
-const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX04";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX05";
 
 #[derive(Archive, Serialize, Deserialize)]
 struct IndexSnapshot {
     volumes: Vec<VolumeInfo>,
     names: StringArena,
-    name_spans: Vec<NameSpan>,
+    name_offsets: Vec<u32>,
+    name_lens: Vec<u16>,
     parents: Vec<u32>,
     first_child: Vec<u32>,
     next_sibling: Vec<u32>,
@@ -53,7 +55,8 @@ pub fn save_snapshot(index: &SearchIndex, path: &Path) -> Result<()> {
     let snapshot = IndexSnapshot {
         volumes: index.volumes.clone(),
         names: index.names.clone(),
-        name_spans: index.name_spans.clone(),
+        name_offsets: index.name_offsets.clone(),
+        name_lens: index.name_lens.clone(),
         parents: index.parents.clone(),
         first_child: index.first_child.clone(),
         next_sibling: index.next_sibling.clone(),
@@ -115,10 +118,11 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         .map(|pairs| pairs.into_iter().collect::<FxHashMap<u64, Vec<u32>>>())
         .collect();
 
-    Ok(SearchIndex {
+    let mut idx = SearchIndex {
         volumes: snapshot.volumes,
         names: snapshot.names,
-        name_spans: snapshot.name_spans,
+        name_offsets: snapshot.name_offsets,
+        name_lens: snapshot.name_lens,
         parents: snapshot.parents,
         first_child: snapshot.first_child,
         next_sibling: snapshot.next_sibling,
@@ -135,5 +139,12 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         live_count: snapshot.live_count as usize,
         dead_name_bytes: 0,
         revision: 1,
-    })
+        delta_log: Mutex::new(FolderDeltaLog {
+            needs_full_rebuild: true,
+            base_revision: 0,
+            batch: FolderDeltaBatch::default(),
+        }),
+    };
+    idx.shrink_to_fit();
+    Ok(idx)
 }

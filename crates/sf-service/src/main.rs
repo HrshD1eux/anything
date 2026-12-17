@@ -1,7 +1,10 @@
+mod http_server;
+
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
@@ -9,8 +12,8 @@ use parking_lot::{Mutex, RwLock};
 use sf_core::{load_snapshot, save_snapshot, SearchIndex};
 use sf_ipc::pipe::{serve_single_connection, PipeHandle};
 use sf_ipc::{
-    IpcDiskUsageEntry, IpcDuplicateGroup, IpcRequest, IpcResponse, IpcRow, IpcSearchModes,
-    PipeServer,
+    IpcDiskUsageEntry, IpcDuplicateGroup, IpcExportFormat, IpcRequest, IpcResponse, IpcRow,
+    IpcSearchModes, PipeServer,
 };
 #[cfg(windows)]
 use sf_ntfs::usn::spawn_usn_watcher;
@@ -22,8 +25,8 @@ use sf_ntfs::{
 };
 use sf_query::{
     collect_duplicate_size_candidates, compute_all_folder_totals, execute_query_ids_with_lock,
-    finalize_duplicates, materialize_rows, query_disk_usage, CachedFolderTotals, CachedQueryIds,
-    DupeMode, SortDir, SortField,
+    execute_query_ids_with_lock_cap, finalize_duplicates, materialize_rows, query_disk_usage,
+    CachedFolderTotals, CachedQueryIds, DupeMode, SortDir, SortField,
 };
 use tracing::{error, info, warn};
 #[cfg(windows)]
@@ -74,6 +77,9 @@ struct Args {
     /// Override snapshot file location.
     #[arg(long)]
     snapshot: Option<PathBuf>,
+    /// Start built-in HTTP/JSON web search server on host:port (e.g. 127.0.0.1:8088).
+    #[arg(long)]
+    http: Option<String>,
 }
 
 #[cfg(windows)]
@@ -106,7 +112,7 @@ fn main() -> Result<()> {
         }
         if args.console || args.walk.is_some() {
             let stop = Arc::new(AtomicBool::new(false));
-            run_daemon(args.walk, args.includes, args.snapshot, stop)
+            run_daemon(args.walk, args.includes, args.snapshot, args.http, stop)
         } else {
             service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
                 anyhow::anyhow!(
@@ -121,7 +127,7 @@ fn main() -> Result<()> {
             anyhow::bail!("--install / --uninstall are Windows Service commands; run `anything-service --console` on macOS/Linux.");
         }
         let stop = Arc::new(AtomicBool::new(false));
-        run_daemon(args.walk, args.includes, args.snapshot, stop)
+        run_daemon(args.walk, args.includes, args.snapshot, args.http, stop)
     }
 }
 
@@ -200,7 +206,7 @@ fn run_service_mode() -> Result<()> {
         process_id: None,
     })?;
 
-    let res = run_daemon(None, Vec::new(), None, stop);
+    let res = run_daemon(None, Vec::new(), None, None, stop);
 
     let _ = status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
@@ -289,9 +295,10 @@ struct CachedQueryEntry {
     data: Arc<CachedQueryIds>,
 }
 
-struct CachedTotalsEntry {
-    revision: u64,
-    totals: Arc<CachedFolderTotals>,
+struct HttpServerState {
+    enabled: bool,
+    bind_addr: String,
+    handle: Option<http_server::HttpServerHandle>,
 }
 
 struct IncludedWatch {
@@ -309,7 +316,8 @@ struct DaemonState {
     includes_path: PathBuf,
     custom_includes: Mutex<Vec<IncludedWatch>>,
     query_cache: Mutex<Option<CachedQueryEntry>>,
-    totals_cache: Mutex<Option<CachedTotalsEntry>>,
+    totals_cache: Mutex<Option<CachedFolderTotals>>,
+    http_server: Mutex<HttpServerState>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
     active_dupe_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -318,12 +326,30 @@ fn run_daemon(
     walk_root: Option<PathBuf>,
     includes: Vec<PathBuf>,
     snapshot_override: Option<PathBuf>,
+    http_bind: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let snapshot_path = snapshot_override.unwrap_or_else(default_snapshot_path);
     let includes_path = default_includes_path();
     let index = Arc::new(RwLock::new(SearchIndex::with_capacity(250_000)));
     let indexing_flag = Arc::new(AtomicBool::new(true));
+
+    let initial_bind = http_bind
+        .as_deref()
+        .unwrap_or("127.0.0.1:8088")
+        .to_string();
+    let initial_http_handle = if let Some(ref addr) = http_bind {
+        match http_server::spawn_http_server(Arc::clone(&index), addr.clone()) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                warn!(addr = %addr, error = %e, "failed to bind HTTP server");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let state = Arc::new(DaemonState {
         index: Arc::clone(&index),
         indexing: Arc::clone(&indexing_flag),
@@ -332,6 +358,11 @@ fn run_daemon(
         custom_includes: Mutex::new(Vec::new()),
         query_cache: Mutex::new(None),
         totals_cache: Mutex::new(None),
+        http_server: Mutex::new(HttpServerState {
+            enabled: initial_http_handle.is_some(),
+            bind_addr: initial_bind,
+            handle: initial_http_handle,
+        }),
         active_cancel: Mutex::new(None),
         active_dupe_cancel: Mutex::new(None),
     });
@@ -394,7 +425,10 @@ fn run_daemon(
     } else if cfg!(windows) && !is_elevated() {
         indexing_flag.store(false, Ordering::SeqCst);
         stop.store(true, Ordering::SeqCst);
-        let _ = acceptor_handle.join();
+        if let Some(h) = state.http_server.lock().handle.take() {
+        h.stop_and_join();
+    }
+    let _ = acceptor_handle.join();
         anyhow::bail!(
             "anything-service requires Administrator privileges for raw NTFS MFT/USN access (or pass --walk <dir> for unprivileged indexing)"
         );
@@ -527,6 +561,9 @@ fn run_daemon(
         if let Some(h) = inc.handle.take() {
             let _ = h.join();
         }
+    }
+    if let Some(h) = state.http_server.lock().handle.take() {
+        h.stop_and_join();
     }
     let _ = acceptor_handle.join();
     drop(worker_handles);
@@ -790,31 +827,97 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
                 indexing: is_indexing,
             }
         }
+        IpcRequest::ExportQuery {
+            query,
+            sort_field,
+            sort_dir,
+            fuzzy,
+            modes,
+            excludes,
+            format,
+            output_path,
+        } => {
+            let t0 = Instant::now();
+            let Some(all) = execute_query_ids_with_lock_cap(
+                &state.index,
+                &query,
+                sort_field.into(),
+                sort_dir.into(),
+                fuzzy,
+                modes.into(),
+                &excludes,
+                usize::MAX,
+                None,
+            ) else {
+                return IpcResponse::Error("Export cancelled".into());
+            };
+            let idx = state.index.read();
+            match write_streaming_export(&idx, &all.matched_ids, format, &output_path) {
+                Ok(exported_count) => IpcResponse::Exported {
+                    exported_count,
+                    elapsed_us: t0.elapsed().as_micros() as u64,
+                    output_path,
+                },
+                Err(e) => IpcResponse::Error(format!("Export failed: {e}")),
+            }
+        }
+        IpcRequest::GetHttpConfig => {
+            let guard = state.http_server.lock();
+            IpcResponse::HttpConfig {
+                enabled: guard.enabled,
+                bind_addr: guard.bind_addr.clone(),
+                running: guard.handle.is_some(),
+            }
+        }
+        IpcRequest::SetHttpConfig { enabled, bind_addr } => {
+            let mut guard = state.http_server.lock();
+            if let Some(old) = guard.handle.take() {
+                old.stop_and_join();
+            }
+            let addr = if bind_addr.trim().is_empty() {
+                "127.0.0.1:8088".to_string()
+            } else {
+                bind_addr.trim().to_string()
+            };
+            guard.bind_addr = addr.clone();
+            guard.enabled = enabled;
+            if enabled {
+                match http_server::spawn_http_server(Arc::clone(&state.index), addr) {
+                    Ok(h) => guard.handle = Some(h),
+                    Err(e) => {
+                        guard.enabled = false;
+                        return IpcResponse::Error(format!("Failed to bind HTTP server: {e}"));
+                    }
+                }
+            }
+            IpcResponse::HttpConfig {
+                enabled: guard.enabled,
+                bind_addr: guard.bind_addr.clone(),
+                running: guard.handle.is_some(),
+            }
+        }
         IpcRequest::DiskUsage {
             parent_entry_id,
             limit,
         } => {
             let idx = state.index.read();
-            let totals = {
-                let cached = {
-                    let guard = state.totals_cache.lock();
-                    guard
-                        .as_ref()
-                        .filter(|e| e.revision == idx.revision)
-                        .map(|e| Arc::clone(&e.totals))
-                };
-                if let Some(t) = cached {
-                    t
-                } else {
-                    let t = Arc::new(compute_all_folder_totals(&idx));
-                    *state.totals_cache.lock() = Some(CachedTotalsEntry {
-                        revision: idx.revision,
-                        totals: Arc::clone(&t),
-                    });
-                    t
+            let mut guard = state.totals_cache.lock();
+            let (needs_full, _base_rev, deltas) = idx.delta_log.lock().take_for_sync(idx.revision);
+            let totals = match guard.as_mut() {
+                Some(cached) if !needs_full => {
+                    if !deltas.ancestor_deltas.is_empty() || deltas.global_bytes_delta != 0 {
+                        cached.apply_deltas(&idx, &deltas);
+                    } else {
+                        cached.sync_revision = idx.revision;
+                    }
+                    cached
+                }
+                _ => {
+                    let fresh = compute_all_folder_totals(&idx);
+                    guard.insert(fresh)
                 }
             };
-            let du = query_disk_usage(&idx, &totals, parent_entry_id, limit.min(1000));
+            let du = query_disk_usage(&idx, totals, parent_entry_id, limit.min(1000));
             IpcResponse::DiskUsage {
                 current_entry_id: du.current_entry_id,
                 current_path: du.current_path,
@@ -839,9 +942,12 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
                 }
             }
             let dmode: DupeMode = mode.into();
-            let max_g = max_groups.min(1000);
-            let scan_cap = if matches!(dmode, DupeMode::ExactBlake3) {
-                max_g.saturating_mul(2).min(1000)
+            // `max_groups == 0` means unlimited groups.
+            let max_g = max_groups;
+            let scan_cap = if max_g == 0 {
+                0
+            } else if matches!(dmode, DupeMode::ExactBlake3) {
+                max_g.saturating_mul(2)
             } else {
                 max_g
             };
@@ -877,4 +983,106 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
             }
         }
     }
+}
+
+fn write_streaming_export(
+    index: &SearchIndex,
+    ids: &[u32],
+    format: IpcExportFormat,
+    output_path: &str,
+) -> std::io::Result<usize> {
+    let file = std::fs::File::create(output_path)?;
+    let mut w = std::io::BufWriter::with_capacity(256 * 1024, file);
+    match format {
+        IpcExportFormat::Csv => {
+            writeln!(w, "Name,Path,Size,ModifiedUnix,Type")?;
+            for &id in ids {
+                let name = index.name(id);
+                let parent = index.parent_path(id);
+                let is_dir = index.is_dir(id);
+                let sz = index.sizes[id as usize];
+                let dm = index.modified[id as usize];
+                writeln!(
+                    w,
+                    "{},{},{},{},{}",
+                    csv_escape(name),
+                    csv_escape(&parent),
+                    sz,
+                    dm,
+                    if is_dir { "Folder" } else { "File" }
+                )?;
+            }
+        }
+        IpcExportFormat::Efu => {
+            writeln!(w, "Filename,Size,Date Modified,Date Created,Attributes")?;
+            for &id in ids {
+                let full = index.full_path(id);
+                let full_s = full.to_string_lossy();
+                let is_dir = index.is_dir(id);
+                let sz = if is_dir { 0 } else { index.sizes[id as usize] };
+                let ft = (index.modified[id as usize] + 11_644_473_600) * 10_000_000;
+                let attrs = if is_dir { 16 } else { 32 };
+                writeln!(w, "{},{},{},{},{}", csv_escape(&full_s), sz, ft, ft, attrs)?;
+            }
+        }
+        IpcExportFormat::Txt => {
+            for &id in ids {
+                writeln!(w, "{}", index.full_path(id).to_string_lossy())?;
+            }
+        }
+        IpcExportFormat::M3u8 => {
+            writeln!(w, "#EXTM3U")?;
+            for &id in ids {
+                if !index.is_dir(id) {
+                    writeln!(w, "{}", index.full_path(id).to_string_lossy())?;
+                }
+            }
+        }
+        IpcExportFormat::Json => {
+            writeln!(w, "[")?;
+            for (i, &id) in ids.iter().enumerate() {
+                let comma = if i + 1 < ids.len() { "," } else { "" };
+                let full = index.full_path(id);
+                let full_s = full.to_string_lossy();
+                writeln!(
+                    w,
+                    "  {{\"path\":{},\"size\":{},\"modified\":{},\"is_dir\":{}}}{}",
+                    json_escape(&full_s),
+                    index.sizes[id as usize],
+                    index.modified[id as usize],
+                    index.is_dir(id),
+                    comma
+                )?;
+            }
+            writeln!(w, "]")?;
+        }
+    }
+    w.flush()?;
+    Ok(ids.len())
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
