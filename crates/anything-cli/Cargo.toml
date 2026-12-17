@@ -1,0 +1,17 @@
+[package]
+name = "anything-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "anything-cli"
+path = "src/main.rs"
+
+[dependencies]
+anything-core.workspace = true
+anything-fs.workspace = true
+anything-query.workspace = true
+anything-ipc.workspace = true
+anyhow.workspace = true
+clap.workspace = true

@@ -98,7 +98,7 @@ Use the **in-page OS download selector** on **[hrshd1eux.github.io/anything](htt
   ```
 - **Cargo (Build from Git on any OS):**
   ```bash
-  cargo install --git https://github.com/HrshD1eux/anything sf-ui sf-service sf-cli
+  cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli
   ```
 - **Winget (`microsoft/winget-pkgs`):** Ready-to-submit manifests live under `packaging/winget/HrshD1eux.Anything/` (`HrshD1eux.Anything`). `winget install HrshD1eux.Anything` becomes live once submitted via PR (`wingetcreate submit packaging/winget/HrshD1eux.Anything/`); locally you can run `winget install -m packaging/winget/HrshD1eux.Anything/` when local manifests are enabled.
 
@@ -139,7 +139,7 @@ cargo build --release --workspace
 
 ```bash
 ./target/release/anything --walk /path/to/folder
-./target/release/anything-cli --walk /path/to/folder "ext:rs sf-query"
+./target/release/anything-cli --walk /path/to/folder "ext:rs anything-query"
 ```
 
 ---

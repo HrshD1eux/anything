@@ -172,7 +172,7 @@
 
         <div class="note-box">
           <strong>Honest Engineering Trade-Offs:</strong>
-          After splitting padded name spans and trimming vector/map capacity (<code class="mono">shrink_to_fit()</code>), <code class="mono">sf-core</code> measures <strong>90.35 B/entry</strong> (~517 MB projected for 6M NTFS objects, storing full 64-bit logical &amp; physical sizes plus parent/sibling trees for instant O(depth) Disk Usage deltas — still ~1.5–2x compact Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
+          After splitting padded name spans and trimming vector/map capacity (<code class="mono">shrink_to_fit()</code>), <code class="mono">anything-core</code> measures <strong>90.35 B/entry</strong> (~517 MB projected for 6M NTFS objects, storing full 64-bit logical &amp; physical sizes plus parent/sibling trees for instant O(depth) Disk Usage deltas — still ~1.5–2x compact Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
         </div>
       </div>
     </section>
@@ -339,7 +339,7 @@ cargo test --workspace</code></pre>
           ],
           cli: [
             { label: 'Shell (Direct curl installer)', cmd: 'curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash' },
-            { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything sf-ui sf-service sf-cli' }
+            { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli' }
           ]
         }
       };

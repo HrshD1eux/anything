@@ -6,13 +6,13 @@ Anything prioritizes correctness, deterministic memory usage, and responsive UI 
 
 | Crate | Responsibility |
 |---|---|
-| `crates/sf-core` | SoA `IndexArena`, metadata storage, path reconstruction, binary snapshots (`ANYIDX04`), OS volume capacity queries |
-| `crates/sf-ntfs` | Windows raw `$MFT` parser + USN Change Journal listener, plus cross-platform directory walking |
-| `crates/sf-query` | Query parser/evaluator (`ext:`, `size:`, `dm:`, `path:`, `content:`, `fuzzy:`, `regex:`), disk-usage aggregation, two-stage duplicate finder |
-| `crates/sf-ipc` | Versioned (`ANY2`) Windows Named Pipes and Unix Domain Socket IPC framing |
-| `crates/sf-service` | Background indexing daemon (`anything-service`) and Windows Service host |
-| `crates/sf-cli` | Command-line client (`anything-cli`) |
-| `crates/sf-ui` | `egui` / `eframe` desktop GUI (`anything`) |
+| `crates/anything-core` | Compact SoA `SearchIndex`, metadata storage, path reconstruction, `FolderDeltaLog`, binary snapshots (`ANYIDX05`), OS volume capacity queries |
+| `crates/anything-fs` | Windows parallelized raw `$MFT` parser + USN Change Journal + `ReadDirectoryChangesW`, plus cross-platform walking & `notify` (`FSEvents`/`inotify`) live watchers |
+| `crates/anything-query` | Query parser/evaluator (`ext:`, `size:`, `dm:`, `path:`, `width:`, `height:`, `empty:`, `childcount:`, `depth:`, `attrib:`, UTF-8/UTF-16 `content:`, `fuzzy:`, `regex:`), `O(depth)` disk-usage totals, two-stage duplicate finder |
+| `crates/anything-ipc` | Versioned (`ANY2`) Windows Named Pipes and Unix Domain Socket IPC framing |
+| `crates/anything-service` | Background indexing daemon (`anything-service`), `--http` LAN web/JSON server, full streaming exports, and Windows Service host |
+| `crates/anything-cli` | Command-line client (`anything-cli`) |
+| `crates/anything-ui` | `egui` / `eframe` desktop GUI (`anything`) |
 
 ## Engineering Invariants
 
@@ -40,4 +40,4 @@ cargo test --workspace
 cargo build --release --workspace
 ```
 
-On Windows, if modifying `sf-ipc`, stop any active `AnythingService` / `anything-service.exe` instance before rebuilding or launching `anything.exe`.
+On Windows, if modifying `anything-ipc`, stop any active `AnythingService` / `anything-service.exe` instance before rebuilding or launching `anything.exe`.

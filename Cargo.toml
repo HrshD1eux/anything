@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/sf-core",
-    "crates/sf-ntfs",
-    "crates/sf-query",
-    "crates/sf-ipc",
-    "crates/sf-service",
-    "crates/sf-cli",
-    "crates/sf-ui",
+    "crates/anything-core",
+    "crates/anything-fs",
+    "crates/anything-query",
+    "crates/anything-ipc",
+    "crates/anything-service",
+    "crates/anything-cli",
+    "crates/anything-ui",
 ]
 
 [workspace.package]
@@ -16,10 +16,10 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
-sf-core = { path = "crates/sf-core" }
-sf-ntfs = { path = "crates/sf-ntfs" }
-sf-query = { path = "crates/sf-query" }
-sf-ipc = { path = "crates/sf-ipc" }
+anything-core = { path = "crates/anything-core" }
+anything-fs = { path = "crates/anything-fs" }
+anything-query = { path = "crates/anything-query" }
+anything-ipc = { path = "crates/anything-ipc" }
 
 anyhow = "1.0"
 bincode = "1.3"
