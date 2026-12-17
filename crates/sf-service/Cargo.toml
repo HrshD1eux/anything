@@ -1,0 +1,22 @@
+[package]
+name = "sf-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "anything-service"
+path = "src/main.rs"
+
+[dependencies]
+sf-core.workspace = true
+sf-ntfs.workspace = true
+sf-query.workspace = true
+sf-ipc.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+windows.workspace = true
+windows-service.workspace = true

@@ -1,0 +1,195 @@
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Vec2};
+
+use crate::config::ThemeKind;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThemePalette {
+    pub dark: bool,
+    pub bg_chrome: Color32,
+    pub bg_surface: Color32,
+    pub bg_panel: Color32,
+    pub bg_header: Color32,
+    pub bg_hover: Color32,
+    pub bg_selected: Color32,
+    pub bg_pill_track: Color32,
+    pub bg_pill_active: Color32,
+    pub bg_match_pill: Color32,
+    pub bg_bar_track: Color32,
+    pub bg_bar_fill: Color32,
+    pub border_subtle: Color32,
+    pub border_input: Color32,
+    pub accent_blue: Color32,
+    pub accent_blue_dark: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_muted: Color32,
+    pub status_ok: Color32,
+    pub status_warn: Color32,
+    pub status_err: Color32,
+}
+
+impl ThemePalette {
+    pub fn for_kind(kind: ThemeKind) -> Self {
+        match kind {
+            ThemeKind::Light => Self {
+                dark: false,
+                bg_chrome: Color32::from_rgb(245, 246, 248),
+                bg_surface: Color32::from_rgb(255, 255, 255),
+                bg_panel: Color32::from_rgb(249, 250, 251),
+                bg_header: Color32::from_rgb(248, 250, 252),
+                bg_hover: Color32::from_rgb(241, 245, 249),
+                bg_selected: Color32::from_rgb(229, 241, 251),
+                bg_pill_track: Color32::from_rgb(233, 236, 240),
+                bg_pill_active: Color32::from_rgb(232, 242, 252),
+                bg_match_pill: Color32::from_rgb(254, 240, 138),
+                bg_bar_track: Color32::from_rgb(238, 242, 246),
+                bg_bar_fill: Color32::from_rgb(59, 130, 246),
+                border_subtle: Color32::from_rgb(226, 232, 240),
+                border_input: Color32::from_rgb(203, 213, 225),
+                accent_blue: Color32::from_rgb(0, 103, 192),
+                accent_blue_dark: Color32::from_rgb(0, 78, 146),
+                text_primary: Color32::from_rgb(15, 23, 42),
+                text_secondary: Color32::from_rgb(71, 85, 105),
+                text_muted: Color32::from_rgb(100, 116, 139),
+                status_ok: Color32::from_rgb(22, 163, 74),
+                status_warn: Color32::from_rgb(217, 119, 6),
+                status_err: Color32::from_rgb(220, 38, 38),
+            },
+            ThemeKind::Dark => Self {
+                dark: true,
+                bg_chrome: Color32::from_rgb(24, 24, 27),
+                bg_surface: Color32::from_rgb(17, 17, 20),
+                bg_panel: Color32::from_rgb(22, 23, 27),
+                bg_header: Color32::from_rgb(28, 29, 34),
+                bg_hover: Color32::from_rgb(35, 38, 46),
+                bg_selected: Color32::from_rgb(28, 52, 84),
+                bg_pill_track: Color32::from_rgb(36, 37, 42),
+                bg_pill_active: Color32::from_rgb(25, 55, 92),
+                bg_match_pill: Color32::from_rgb(113, 63, 18),
+                bg_bar_track: Color32::from_rgb(39, 39, 46),
+                bg_bar_fill: Color32::from_rgb(56, 189, 248),
+                border_subtle: Color32::from_rgb(45, 47, 56),
+                border_input: Color32::from_rgb(63, 66, 78),
+                accent_blue: Color32::from_rgb(56, 189, 248),
+                accent_blue_dark: Color32::from_rgb(14, 165, 233),
+                text_primary: Color32::from_rgb(241, 245, 249),
+                text_secondary: Color32::from_rgb(179, 189, 204),
+                text_muted: Color32::from_rgb(118, 128, 144),
+                status_ok: Color32::from_rgb(34, 197, 94),
+                status_warn: Color32::from_rgb(245, 158, 11),
+                status_err: Color32::from_rgb(239, 68, 68),
+            },
+            ThemeKind::Classic => Self {
+                dark: false,
+                bg_chrome: Color32::from_rgb(240, 240, 240),
+                bg_surface: Color32::from_rgb(255, 255, 255),
+                bg_panel: Color32::from_rgb(247, 247, 247),
+                bg_header: Color32::from_rgb(244, 244, 244),
+                bg_hover: Color32::from_rgb(229, 243, 255),
+                bg_selected: Color32::from_rgb(204, 232, 255),
+                bg_pill_track: Color32::from_rgb(225, 225, 225),
+                bg_pill_active: Color32::from_rgb(204, 232, 255),
+                bg_match_pill: Color32::from_rgb(255, 242, 166),
+                bg_bar_track: Color32::from_rgb(230, 230, 230),
+                bg_bar_fill: Color32::from_rgb(0, 120, 215),
+                border_subtle: Color32::from_rgb(217, 217, 217),
+                border_input: Color32::from_rgb(173, 173, 173),
+                accent_blue: Color32::from_rgb(0, 120, 215),
+                accent_blue_dark: Color32::from_rgb(0, 90, 158),
+                text_primary: Color32::from_rgb(10, 10, 10),
+                text_secondary: Color32::from_rgb(68, 68, 68),
+                text_muted: Color32::from_rgb(112, 112, 112),
+                status_ok: Color32::from_rgb(16, 124, 16),
+                status_warn: Color32::from_rgb(194, 109, 0),
+                status_err: Color32::from_rgb(196, 43, 28),
+            },
+        }
+    }
+}
+
+pub const ICON_FOLDER_FILL: Color32 = Color32::from_rgb(248, 197, 71);
+pub const ICON_FOLDER_STROKE: Color32 = Color32::from_rgb(202, 138, 4);
+
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    if let Ok(segoe) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts
+            .font_data
+            .insert("segoe".into(), Arc::new(FontData::from_owned(segoe)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe".into());
+    }
+    if let Ok(consolas) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+        fonts
+            .font_data
+            .insert("consolas".into(), Arc::new(FontData::from_owned(consolas)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consolas".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
+/// Hot-swaps the active `egui::Visuals` palette at runtime with zero restart required.
+pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> ThemePalette {
+    let p = ThemePalette::for_kind(kind);
+    let mut style = (*ctx.style()).clone();
+    let mut v = if p.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+
+    v.window_fill = p.bg_surface;
+    v.panel_fill = p.bg_chrome;
+    v.extreme_bg_color = p.bg_surface;
+    v.faint_bg_color = p.bg_panel;
+    v.code_bg_color = p.bg_panel;
+
+    v.window_stroke = Stroke::new(1.0, p.border_input);
+    v.window_corner_radius = CornerRadius::same(8);
+
+    v.selection.bg_fill = p.bg_selected;
+    v.selection.stroke = Stroke::new(1.0, p.accent_blue);
+
+    v.widgets.noninteractive.bg_fill = p.bg_chrome;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_subtle);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(4);
+
+    v.widgets.inactive.bg_fill = p.bg_surface;
+    v.widgets.inactive.weak_bg_fill = p.bg_surface;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_input);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.inactive.corner_radius = CornerRadius::same(6);
+
+    v.widgets.hovered.bg_fill = p.bg_hover;
+    v.widgets.hovered.weak_bg_fill = p.bg_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent_blue);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.hovered.corner_radius = CornerRadius::same(6);
+
+    v.widgets.active.bg_fill = p.bg_selected;
+    v.widgets.active.weak_bg_fill = p.bg_selected;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent_blue_dark);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.active.corner_radius = CornerRadius::same(6);
+
+    style.visuals = v;
+    style.spacing.item_spacing = Vec2::new(8.0, 5.0);
+    style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    style.spacing.scroll = egui::style::ScrollStyle {
+        bar_width: 9.0,
+        ..Default::default()
+    };
+
+    ctx.set_style(style);
+    p
+}

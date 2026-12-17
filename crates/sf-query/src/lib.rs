@@ -1,0 +1,15 @@
+pub mod analysis;
+pub mod exec;
+pub mod parser;
+
+pub use analysis::{
+    collect_duplicate_size_candidates, compute_all_folder_totals, finalize_duplicates,
+    find_duplicates, query_disk_usage, CachedFolderTotals, DiskUsageEntry, DiskUsageOutput,
+    DupeCandidate, DupeMode, DuplicateGroup, DuplicateItem, DuplicateOutput,
+};
+pub use exec::{
+    execute_query, execute_query_ids, execute_query_ids_with_lock, execute_query_ids_with_modes,
+    is_cloud_placeholder, materialize_rows, CachedQueryIds, QueryOptions, QueryOutput, ResultRow,
+    SortDir, SortField, MAX_DISPLAY_HITS,
+};
+pub use parser::{parse_query, parse_query_with_options, QueryExpr, SearchModes};

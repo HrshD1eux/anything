@@ -1,0 +1,17 @@
+# Cargo build artifacts and packaged releases
+/target/
+/dist/
+*.zip
+**/*.rs.bk
+
+# Local AI / project notes
+GEMINI.md
+gemini.md
+
+# Runtime snapshots, logs, and OS metadata
+*.bin
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

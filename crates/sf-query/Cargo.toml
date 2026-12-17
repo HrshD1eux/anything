@@ -1,0 +1,16 @@
+[package]
+name = "sf-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sf-core.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+nucleo-matcher.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rustc-hash.workspace = true
+thiserror.workspace = true

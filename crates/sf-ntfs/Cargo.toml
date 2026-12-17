@@ -1,0 +1,15 @@
+[package]
+name = "sf-ntfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sf-core.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+windows.workspace = true
