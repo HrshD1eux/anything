@@ -536,19 +536,22 @@ impl SearchIndex {
             depth_guard += 1;
         }
 
+        let sep = if vol_root.starts_with('/') { '/' } else { '\\' };
         let total_len = vol_root.len()
             + 1
             + parts.iter().map(|p| p.len() + 1).sum::<usize>();
         let mut out = String::with_capacity(total_len);
         out.push_str(vol_root);
-        if !vol_root.ends_with('\\') {
-            out.push('\\');
+        if !vol_root.ends_with(sep) {
+            out.push(sep);
         }
         for part in parts.iter().rev() {
             out.push_str(part);
-            out.push('\\');
+            out.push(sep);
         }
-        if out.len() > 3 && out.ends_with('\\') {
+        if (sep == '\\' && out.len() > 3 && out.ends_with('\\'))
+            || (sep == '/' && out.len() > 1 && out.ends_with('/'))
+        {
             out.pop();
         }
         out

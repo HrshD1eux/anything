@@ -28,6 +28,7 @@ blake3 = "1.5"
 clap = { version = "4.5", features = ["derive"] }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 egui_extras = "0.31"
+libc = "0.2"
 memchr = "2.7"
 nucleo-matcher = "0.3"
 parking_lot = "0.12"

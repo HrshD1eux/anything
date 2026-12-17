@@ -215,9 +215,16 @@ fn run_local_query(
 }
 
 fn join_parent_name(parent: &str, name: &str) -> String {
-    if parent.ends_with('\\') {
+    if parent == "/" {
+        format!("/{name}")
+    } else if parent.ends_with('\\') || parent.ends_with('/') {
         format!("{parent}{name}")
     } else {
-        format!("{parent}\\{name}")
+        let sep = if parent.contains('/') && !parent.contains('\\') {
+            '/'
+        } else {
+            std::path::MAIN_SEPARATOR
+        };
+        format!("{parent}{sep}{name}")
     }
 }

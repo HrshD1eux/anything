@@ -12,7 +12,9 @@ use sf_ipc::{
     IpcDiskUsageEntry, IpcDuplicateGroup, IpcRequest, IpcResponse, IpcRow, IpcSearchModes,
     PipeServer,
 };
+#[cfg(windows)]
 use sf_ntfs::usn::spawn_usn_watcher;
+#[cfg(windows)]
 use sf_ntfs::volume::query_usn_journal;
 use sf_ntfs::{
     enumerate_non_ntfs_fixed_roots, enumerate_ntfs_volumes, index_directory_walk_with_id,
@@ -24,12 +26,16 @@ use sf_query::{
     DupeMode, SortDir, SortField,
 };
 use tracing::{error, info, warn};
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::CloseHandle;
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
 };
+#[cfg(windows)]
 use windows_service::{
     define_windows_service,
     service::{
@@ -41,6 +47,7 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
+#[cfg(windows)]
 const SERVICE_NAME: &str = "AnythingService";
 const IPC_WORKER_COUNT: usize = 8;
 const IPC_QUEUE_CAPACITY: usize = 128;
@@ -69,8 +76,10 @@ struct Args {
     snapshot: Option<PathBuf>,
 }
 
+#[cfg(windows)]
 define_windows_service!(ffi_service_main, windows_service_main);
 
+#[cfg(windows)]
 fn windows_service_main(_arguments: Vec<std::ffi::OsString>) {
     if let Err(e) = run_service_mode() {
         error!(error = %e, "service failed");
@@ -87,24 +96,36 @@ fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    if args.install {
-        return install_service();
+    #[cfg(windows)]
+    {
+        if args.install {
+            return install_service();
+        }
+        if args.uninstall {
+            return uninstall_service();
+        }
+        if args.console || args.walk.is_some() {
+            let stop = Arc::new(AtomicBool::new(false));
+            run_daemon(args.walk, args.includes, args.snapshot, stop)
+        } else {
+            service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to start as Windows Service ({e}); run with `--console`, `--install`, or `--walk <path>`"
+                )
+            })
+        }
     }
-    if args.uninstall {
-        return uninstall_service();
-    }
-    if args.console || args.walk.is_some() {
+    #[cfg(not(windows))]
+    {
+        if args.install || args.uninstall {
+            anyhow::bail!("--install / --uninstall are Windows Service commands; run `anything-service --console` on macOS/Linux.");
+        }
         let stop = Arc::new(AtomicBool::new(false));
         run_daemon(args.walk, args.includes, args.snapshot, stop)
-    } else {
-        service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
-            anyhow::anyhow!(
-                "failed to start as Windows Service ({e}); run with `--console`, `--install`, or `--walk <path>`"
-            )
-        })
     }
 }
 
+#[cfg(windows)]
 fn install_service() -> Result<()> {
     if !is_elevated() {
         anyhow::bail!("installing Windows service requires Administrator privileges");
@@ -138,6 +159,7 @@ fn install_service() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn uninstall_service() -> Result<()> {
     if !is_elevated() {
         anyhow::bail!("uninstalling Windows service requires Administrator privileges");
@@ -153,6 +175,7 @@ fn uninstall_service() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn run_service_mode() -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_handler = Arc::clone(&stop);
@@ -193,10 +216,30 @@ fn run_service_mode() -> Result<()> {
 }
 
 fn default_data_dir() -> PathBuf {
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        PathBuf::from(local).join("Anything")
-    } else {
-        PathBuf::from(r"C:\ProgramData\Anything")
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            PathBuf::from(local).join("Anything")
+        } else {
+            PathBuf::from(r"C:\ProgramData\Anything")
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"))
+            .join("Library")
+            .join("Application Support")
+            .join("Anything")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+            .unwrap_or_else(|_| PathBuf::from("/tmp"))
+            .join("anything")
     }
 }
 
@@ -348,7 +391,7 @@ fn run_daemon(
         info!(entries = stats.entries, elapsed_ms = stats.elapsed_ms, "walk complete");
         watched_walk_dirs.push((vid, root));
         indexing_flag.store(false, Ordering::SeqCst);
-    } else if !is_elevated() {
+    } else if cfg!(windows) && !is_elevated() {
         indexing_flag.store(false, Ordering::SeqCst);
         stop.store(true, Ordering::SeqCst);
         let _ = acceptor_handle.join();
@@ -360,7 +403,7 @@ fn run_daemon(
         let non_ntfs_roots = enumerate_non_ntfs_fixed_roots();
         let mut loaded_valid = false;
 
-        if snapshot_path.exists() {
+        if !ntfs_volumes.is_empty() && snapshot_path.exists() {
             if let Ok(loaded) = load_snapshot(&snapshot_path) {
                 if snapshot_matches_journals(&loaded, &ntfs_volumes) {
                     info!(entries = loaded.live_count, "loaded valid snapshot");
@@ -419,24 +462,29 @@ fn run_daemon(
 
         indexing_flag.store(false, Ordering::SeqCst);
 
-        let vol_entries: Vec<(u16, String)> = {
-            let idx = index.read();
-            idx.volumes
-                .iter()
-                .filter(|v| v.is_ntfs)
-                .map(|v| (v.id, v.root_label.clone()))
-                .collect()
-        };
-        for vol in ntfs_volumes {
-            if let Some((vid, _)) = vol_entries.iter().find(|(_, lbl)| *lbl == vol.root_label) {
-                watcher_handles.push(spawn_usn_watcher(
-                    Arc::clone(&index),
-                    vol,
-                    *vid,
-                    Arc::clone(&stop),
-                ));
+        #[cfg(windows)]
+        {
+            let vol_entries: Vec<(u16, String)> = {
+                let idx = index.read();
+                idx.volumes
+                    .iter()
+                    .filter(|v| v.is_ntfs)
+                    .map(|v| (v.id, v.root_label.clone()))
+                    .collect()
+            };
+            for vol in ntfs_volumes {
+                if let Some((vid, _)) = vol_entries.iter().find(|(_, lbl)| *lbl == vol.root_label) {
+                    watcher_handles.push(spawn_usn_watcher(
+                        Arc::clone(&index),
+                        vol,
+                        *vid,
+                        Arc::clone(&stop),
+                    ));
+                }
             }
         }
+        #[cfg(not(windows))]
+        let _ = ntfs_volumes;
     }
 
     for (vid, dir) in watched_walk_dirs {
@@ -496,7 +544,11 @@ fn apply_custom_includes(
 ) -> (Vec<String>, usize) {
     let mut cleaned: Vec<(String, String)> = Vec::new();
     for raw in requested {
-        let trimmed = raw.trim().trim_end_matches('\\');
+        let trimmed = if raw.trim() == "/" {
+            "/"
+        } else {
+            raw.trim().trim_end_matches(['\\', '/'])
+        };
         if trimmed.is_empty() {
             continue;
         }
@@ -571,15 +623,18 @@ fn apply_custom_includes(
 fn install_panic_hook(filename: &str) {
     let fname = filename.to_string();
     std::panic::set_hook(Box::new(move |info| {
-        let dir = std::env::var("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"C:\ProgramData"))
-            .join("Anything");
+        let dir = default_data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join(&fname), format!("{info}\n"));
     }));
 }
 
+#[cfg(not(windows))]
+fn snapshot_matches_journals(_loaded: &SearchIndex, _volumes: &[sf_ntfs::NtfsVolumeHandle]) -> bool {
+    false
+}
+
+#[cfg(windows)]
 fn snapshot_matches_journals(loaded: &SearchIndex, volumes: &[sf_ntfs::NtfsVolumeHandle]) -> bool {
     let loaded_ntfs: Vec<_> = loaded.volumes.iter().filter(|v| v.is_ntfs).collect();
     if loaded_ntfs.len() != volumes.len() {

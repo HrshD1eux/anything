@@ -1,42 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-
-use eframe::egui;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, VK_A, VK_F12, VK_SPACE,
-};
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-    CW_USEDEFAULT, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_USER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
-};
-
-use crate::config::HotkeyChoice;
-use crate::shell::to_wide;
-
-const TRAY_CLASS_NAME: &str = "AnythingTrayWindowClass";
-const WM_TRAY_ICON: u32 = WM_USER + 42;
-const WM_APP_SHOW_EXISTING: u32 = WM_USER + 43;
-const WM_APP_REBIND_HOTKEY: u32 = WM_USER + 44;
-const HOTKEY_TOGGLE_ID: i32 = 1;
-const CMD_SHOW: usize = 1001;
-const CMD_EXIT: usize = 1002;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
     ToggleVisible,
@@ -44,13 +5,56 @@ pub enum TrayEvent {
     Exit,
 }
 
-struct SharedState {
-    tx: Sender<TrayEvent>,
-    ctx: egui::Context,
-    hotkey_ok: Arc<AtomicBool>,
-}
+#[cfg(windows)]
+mod imp {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Arc, Mutex};
 
-static SHARED: Mutex<Option<Arc<SharedState>>> = Mutex::new(None);
+    use eframe::egui;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT,
+        WPARAM,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+        MOD_SHIFT, VK_A, VK_F12, VK_SPACE,
+    };
+    use windows::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW,
+        PostQuitMessage, RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+        CW_USEDEFAULT, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
+        TPM_LEFTALIGN, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+
+    use super::TrayEvent;
+    use crate::config::HotkeyChoice;
+    use crate::shell::to_wide;
+
+    const TRAY_CLASS_NAME: &str = "AnythingTrayWindowClass";
+    const WM_TRAY_ICON: u32 = WM_USER + 42;
+    const WM_APP_SHOW_EXISTING: u32 = WM_USER + 43;
+    const WM_APP_REBIND_HOTKEY: u32 = WM_USER + 44;
+    const HOTKEY_TOGGLE_ID: i32 = 1;
+    const CMD_SHOW: usize = 1001;
+    const CMD_EXIT: usize = 1002;
+
+    struct SharedState {
+        tx: Sender<TrayEvent>,
+        ctx: egui::Context,
+        hotkey_ok: Arc<AtomicBool>,
+    }
+
+    static SHARED: Mutex<Option<Arc<SharedState>>> = Mutex::new(None);
 
 /// Holds the Windows single-instance named mutex for `sf-ui`.
 pub struct SingleInstanceGuard(HANDLE);
@@ -364,3 +368,39 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         }
     }
 }
+} // mod imp
+
+#[cfg(not(windows))]
+mod imp {
+    use eframe::egui;
+
+    use super::TrayEvent;
+    use crate::config::HotkeyChoice;
+
+    pub struct SingleInstanceGuard;
+
+    pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+        Some(SingleInstanceGuard)
+    }
+
+    pub struct TrayHost;
+
+    impl TrayHost {
+        pub fn spawn(_ctx: egui::Context, _initial_hotkey: HotkeyChoice) -> Self {
+            Self
+        }
+
+        pub fn is_hotkey_registered(&self) -> bool {
+            false
+        }
+
+        pub fn rebind_hotkey(&self, _choice: HotkeyChoice) {}
+
+        pub fn poll_events(&self) -> Vec<TrayEvent> {
+            Vec::new()
+        }
+    }
+}
+
+#[allow(unused_imports)]
+pub use imp::{acquire_single_instance, SingleInstanceGuard, TrayHost};

@@ -1,233 +1,337 @@
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+#[cfg(windows)]
+mod imp {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, HWND, POINT};
-use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT};
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
-use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop, SHFileOperationW,
-    ShellExecuteExW, ShellExecuteW, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-    FO_DELETE, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-pub fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
-
-pub fn open_item(full_path: &str) {
-    let verb = to_wide("open");
-    let file = to_wide(full_path);
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(file.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
-}
-
-pub fn reveal_in_explorer(full_path: &str) {
-    let exe = to_wide("explorer.exe");
-    let args = to_wide(&format!("/select,\"{full_path}\""));
-    let verb = to_wide("open");
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(exe.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
-}
-
-pub fn show_properties(full_path: &str) {
-    let verb = to_wide("properties");
-    let file = to_wide(full_path);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST,
-        lpVerb: PCWSTR(verb.as_ptr()),
-        lpFile: PCWSTR(file.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HANDLE, HWND, POINT};
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    unsafe {
-        let _ = ShellExecuteExW(&mut info);
-    }
-}
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+    use windows::Win32::System::Ole::{
+        OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_LINK,
+        DROPEFFECT_MOVE,
+    };
+    use windows::Win32::UI::Shell::{
+        ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop, SHFileOperationW,
+        ShellExecuteExW, ShellExecuteW, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
+        FOF_NOERRORUI, FO_DELETE, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-/// Copies one or more files/folders as a native multi-item `CF_HDROP` clipboard payload.
-pub fn copy_files_hdrop(full_paths: &[String]) -> bool {
-    if full_paths.is_empty() {
-        return false;
+    pub fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
-    let mut wide: Vec<u16> = Vec::new();
-    for p in full_paths {
-        wide.extend(OsStr::new(p).encode_wide());
+
+    pub fn open_item(full_path: &str) {
+        let verb = to_wide("open");
+        let file = to_wide(full_path);
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    pub fn reveal_in_explorer(full_path: &str) {
+        let exe = to_wide("explorer.exe");
+        let args = to_wide(&format!("/select,\"{full_path}\""));
+        let verb = to_wide("open");
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(exe.as_ptr()),
+                PCWSTR(args.as_ptr()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    pub fn show_properties(full_path: &str) {
+        let verb = to_wide("properties");
+        let file = to_wide(full_path);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = ShellExecuteExW(&mut info);
+        }
+    }
+
+    /// Copies one or more files/folders as a native multi-item `CF_HDROP` clipboard payload.
+    pub fn copy_files_hdrop(full_paths: &[String]) -> bool {
+        if full_paths.is_empty() {
+            return false;
+        }
+        let mut wide: Vec<u16> = Vec::new();
+        for p in full_paths {
+            wide.extend(OsStr::new(p).encode_wide());
+            wide.push(0);
+        }
         wide.push(0);
-    }
-    wide.push(0);
 
-    let header_size = std::mem::size_of::<DROPFILES>();
-    let total_bytes = header_size + wide.len() * 2;
+        let header_size = std::mem::size_of::<DROPFILES>();
+        let total_bytes = header_size + wide.len() * 2;
 
-    unsafe {
-        if OpenClipboard(None).is_err() {
-            return false;
-        }
-        let _ = EmptyClipboard();
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return false;
+            }
+            let _ = EmptyClipboard();
 
-        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes) else {
+            let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes) else {
+                let _ = CloseClipboard();
+                return false;
+            };
+
+            let ptr = GlobalLock(hmem) as *mut u8;
+            if ptr.is_null() {
+                let _ = CloseClipboard();
+                return false;
+            }
+
+            let df = DROPFILES {
+                pFiles: header_size as u32,
+                pt: POINT::default(),
+                fNC: false.into(),
+                fWide: true.into(),
+            };
+            std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, ptr, header_size);
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr() as *const u8,
+                ptr.add(header_size),
+                wide.len() * 2,
+            );
+            let _ = GlobalUnlock(hmem);
+
+            let res = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hmem.0)));
             let _ = CloseClipboard();
-            return false;
-        };
-
-        let ptr = GlobalLock(hmem) as *mut u8;
-        if ptr.is_null() {
-            let _ = CloseClipboard();
-            return false;
+            res.is_ok()
         }
-
-        let df = DROPFILES {
-            pFiles: header_size as u32,
-            pt: POINT::default(),
-            fNC: false.into(),
-            fWide: true.into(),
-        };
-        std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, ptr, header_size);
-        std::ptr::copy_nonoverlapping(
-            wide.as_ptr() as *const u8,
-            ptr.add(header_size),
-            wide.len() * 2,
-        );
-        let _ = GlobalUnlock(hmem);
-
-        let res = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hmem.0)));
-        let _ = CloseClipboard();
-        res.is_ok()
     }
-}
 
-pub fn copy_file_hdrop(full_path: &str) -> bool {
-    copy_files_hdrop(&[full_path.to_string()])
-}
-
-/// Moves one or more files/folders to the Windows Recycle Bin via `SHFileOperationW`.
-pub fn recycle_items(full_paths: &[String]) -> Result<(), String> {
-    if full_paths.is_empty() {
-        return Ok(());
+    pub fn copy_file_hdrop(full_path: &str) -> bool {
+        copy_files_hdrop(&[full_path.to_string()])
     }
-    let mut double_null: Vec<u16> = Vec::new();
-    for p in full_paths {
-        double_null.extend(OsStr::new(p).encode_wide());
+
+    /// Moves one or more files/folders to the Windows Recycle Bin via `SHFileOperationW`.
+    pub fn recycle_items(full_paths: &[String]) -> Result<(), String> {
+        if full_paths.is_empty() {
+            return Ok(());
+        }
+        let mut double_null: Vec<u16> = Vec::new();
+        for p in full_paths {
+            double_null.extend(OsStr::new(p).encode_wide());
+            double_null.push(0);
+        }
         double_null.push(0);
-    }
-    double_null.push(0);
 
-    let mut op = SHFILEOPSTRUCTW {
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(double_null.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI).0 as u16,
-        ..Default::default()
-    };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
-        Ok(())
-    } else {
-        Err(format!("Delete failed (Win32 shell code {rc})"))
+        let mut op = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: PCWSTR(double_null.as_ptr()),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI).0 as u16,
+            ..Default::default()
+        };
+        let rc = unsafe { SHFileOperationW(&mut op) };
+        if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
+            Ok(())
+        } else {
+            Err(format!("Delete failed (Win32 shell code {rc})"))
+        }
     }
-}
 
-/// Renames a file or folder in-place within its parent directory.
-pub fn rename_item(old_full_path: &str, new_name: &str) -> Result<String, String> {
-    let trimmed = new_name.trim();
-    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains('/') {
-        return Err("Invalid filename".into());
+    /// Renames a file or folder in-place within its parent directory.
+    pub fn rename_item(old_full_path: &str, new_name: &str) -> Result<String, String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains('/') {
+            return Err("Invalid filename".into());
+        }
+        let old_path = Path::new(old_full_path);
+        let Some(parent) = old_path.parent() else {
+            return Err("Cannot rename volume root".into());
+        };
+        let new_path = parent.join(trimmed);
+        std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
+        Ok(new_path.to_string_lossy().into_owned())
     }
-    let old_path = Path::new(old_full_path);
-    let Some(parent) = old_path.parent() else {
-        return Err("Cannot rename volume root".into());
-    };
-    let new_path = parent.join(trimmed);
-    std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
-    Ok(new_path.to_string_lossy().into_owned())
-}
 
-/// Initiates a native Windows Shell drag-and-drop operation (`SHDoDragDrop`) on a background
-/// STA OLE thread for `full_path`.
-pub fn start_drag_drop(full_path: String) {
-    std::thread::Builder::new()
-        .name("anything-drag-drop".into())
-        .spawn(move || unsafe {
-            if OleInitialize(None).is_err() {
-                return;
-            }
-            let wide = to_wide(&full_path);
-            let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
-            if !pidl.is_null() {
-                let mut child_pidl = std::ptr::null_mut();
-                if let Ok(folder) =
-                    SHBindToParent::<IShellFolder>(pidl, Some(&mut child_pidl))
-                {
-                    let child_slice = [child_pidl as *const _];
-                    if let Ok(data_obj) =
-                        folder.GetUIObjectOf::<IDataObject>(HWND::default(), &child_slice, None)
-                    {
-                        let _ = SHDoDragDrop(
-                            None,
-                            &data_obj,
-                            None,
-                            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-                        );
-                    }
+    /// Initiates a native Windows Shell drag-and-drop operation (`SHDoDragDrop`) on a background
+    /// STA OLE thread for `full_path`.
+    pub fn start_drag_drop(full_path: String) {
+        std::thread::Builder::new()
+            .name("anything-drag-drop".into())
+            .spawn(move || unsafe {
+                if OleInitialize(None).is_err() {
+                    return;
                 }
-                ILFree(Some(pidl));
-            }
-            OleUninitialize();
-        })
-        .ok();
+                let wide = to_wide(&full_path);
+                let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+                if !pidl.is_null() {
+                    let mut child_pidl = std::ptr::null_mut();
+                    if let Ok(folder) = SHBindToParent::<IShellFolder>(pidl, Some(&mut child_pidl)) {
+                        let child_slice = [child_pidl as *const _];
+                        if let Ok(data_obj) =
+                            folder.GetUIObjectOf::<IDataObject>(HWND::default(), &child_slice, None)
+                        {
+                            let _ = SHDoDragDrop(
+                                None,
+                                &data_obj,
+                                None,
+                                DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+                            );
+                        }
+                    }
+                    ILFree(Some(pidl));
+                }
+                OleUninitialize();
+            })
+            .ok();
+    }
+
+    /// Launches `anything-service.exe` elevated via UAC (`runas`) with the specified argument (`--install` or `--console`).
+    pub fn launch_elevated_service(arg: &str) -> Result<(), String> {
+        let Ok(cur_exe) = std::env::current_exe() else {
+            return Err("Unable to locate current executable".into());
+        };
+        let Some(dir) = cur_exe.parent() else {
+            return Err("Unable to locate executable directory".into());
+        };
+        let service_exe = dir.join("anything-service.exe");
+        if !service_exe.exists() {
+            return Err(format!("{} not found", service_exe.display()));
+        }
+        let verb = to_wide("runas");
+        let exe_w = to_wide(&service_exe.to_string_lossy());
+        let arg_w = to_wide(arg);
+        let h = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(exe_w.as_ptr()),
+                PCWSTR(arg_w.as_ptr()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (h.0 as isize) <= 32 {
+            Err("Elevation cancelled or failed".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
-/// Launches `anything-service.exe` elevated via UAC (`runas`) with the specified argument (`--install` or `--console`).
-pub fn launch_elevated_service(arg: &str) -> Result<(), String> {
-    let Ok(cur_exe) = std::env::current_exe() else {
-        return Err("Unable to locate current executable".into());
-    };
-    let Some(dir) = cur_exe.parent() else {
-        return Err("Unable to locate executable directory".into());
-    };
-    let service_exe = dir.join("anything-service.exe");
-    if !service_exe.exists() {
-        return Err(format!("{} not found", service_exe.display()));
+#[cfg(not(windows))]
+mod imp {
+    use std::path::Path;
+    use std::process::Command;
+
+    pub fn open_item(full_path: &str) {
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("open").arg(full_path).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _ = Command::new("xdg-open").arg(full_path).spawn();
     }
-    let verb = to_wide("runas");
-    let exe_w = to_wide(&service_exe.to_string_lossy());
-    let arg_w = to_wide(arg);
-    let h = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(exe_w.as_ptr()),
-            PCWSTR(arg_w.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (h.0 as isize) <= 32 {
-        Err("Elevation cancelled or failed".into())
-    } else {
+
+    pub fn reveal_in_explorer(full_path: &str) {
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("open").args(["-R", full_path]).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(parent) = Path::new(full_path).parent() {
+            let _ = Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+
+    pub fn show_properties(full_path: &str) {
+        reveal_in_explorer(full_path);
+    }
+
+    pub fn copy_files_hdrop(_full_paths: &[String]) -> bool {
+        false
+    }
+
+    pub fn copy_file_hdrop(_full_path: &str) -> bool {
+        false
+    }
+
+    pub fn recycle_items(full_paths: &[String]) -> Result<(), String> {
+        for p in full_paths {
+            #[cfg(target_os = "macos")]
+            {
+                let escaped = p.replace('\\', "\\\\").replace('"', "\\\"");
+                let script = format!("tell application \"Finder\" to delete POSIX file \"{escaped}\"");
+                let status = Command::new("osascript")
+                    .args(["-e", &script])
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if !status.success() {
+                    return Err(format!("Failed to move {p} to Trash"));
+                }
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let status = Command::new("gio")
+                    .args(["trash", p])
+                    .status()
+                    .map_err(|e| format!("Trash tool unavailable (`gio`): {e}"))?;
+                if !status.success() {
+                    return Err(format!("Failed to move {p} to Trash"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rename_item(old_full_path: &str, new_name: &str) -> Result<String, String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains('/') {
+            return Err("Invalid filename".into());
+        }
+        let old_path = Path::new(old_full_path);
+        let Some(parent) = old_path.parent() else {
+            return Err("Cannot rename root".into());
+        };
+        let new_path = parent.join(trimmed);
+        std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
+        Ok(new_path.to_string_lossy().into_owned())
+    }
+
+    pub fn start_drag_drop(_full_path: String) {}
+
+    pub fn launch_elevated_service(_arg: &str) -> Result<(), String> {
+        let Ok(cur_exe) = std::env::current_exe() else {
+            return Err("Unable to locate current executable".into());
+        };
+        let Some(dir) = cur_exe.parent() else {
+            return Err("Unable to locate executable directory".into());
+        };
+        let service_bin = dir.join("anything-service");
+        if !service_bin.exists() {
+            return Err(format!("{} not found", service_bin.display()));
+        }
+        Command::new(&service_bin)
+            .arg("--console")
+            .spawn()
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 }
+
+pub use imp::*;

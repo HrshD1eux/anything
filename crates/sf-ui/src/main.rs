@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
 mod icons;
@@ -4058,19 +4058,26 @@ fn export_rows_to_path(
 }
 
 fn join_parent_name(parent: &str, name: &str) -> String {
-    if parent.ends_with('\\') {
+    if parent == "/" {
+        format!("/{name}")
+    } else if parent.ends_with('\\') || parent.ends_with('/') {
         format!("{parent}{name}")
     } else {
-        format!("{parent}\\{name}")
+        let sep = if parent.contains('/') && !parent.contains('\\') {
+            '/'
+        } else {
+            std::path::MAIN_SEPARATOR
+        };
+        format!("{parent}{sep}{name}")
     }
 }
 
 fn install_ui_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        let dir = std::env::var("LOCALAPPDATA")
+        let dir = crate::config::AppConfig::config_path()
+            .parent()
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("Anything");
+            .unwrap_or_else(|| PathBuf::from("."));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("ui_crash.log"), format!("{info}\n"));
     }));

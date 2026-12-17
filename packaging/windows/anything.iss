@@ -1,0 +1,60 @@
+; Inno Setup 6 installer script for Anything (Windows x64)
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+#ifndef SourceDir
+  #define SourceDir "..\.."
+#endif
+#ifndef OutputDir
+  #define OutputDir "..\..\dist"
+#endif
+
+[Setup]
+AppId={{8D7E4E5A-9A2B-4C4D-9B72-5C8C7F94B101}
+AppName=Anything
+AppVersion={#AppVersion}
+AppPublisher=Anything Contributors
+AppPublisherURL=https://github.com/HrshD1eux/anything
+AppSupportURL=https://github.com/HrshD1eux/anything/issues
+DefaultDirName={autopf}\Anything
+DefaultGroupName=Anything
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+OutputDir={#OutputDir}
+OutputBaseFilename=Anything-{#AppVersion}-win64-setup
+UninstallDisplayIcon={app}\anything.exe
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "installservice"; Description: "Install & start Anything Windows Service (required for instant raw NTFS indexing)"; GroupDescription: "Background Indexing Service:"
+
+[Files]
+Source: "{#SourceDir}\target\release\anything.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\target\release\anything-service.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\target\release\anything-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\Anything"; Filename: "{app}\anything.exe"
+Name: "{group}\Uninstall Anything"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Anything"; Filename: "{app}\anything.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "sc.exe"; Parameters: "stop AnythingService"; Flags: runhidden waituntilterminated; StatusMsg: "Stopping existing AnythingService (if running)..."
+Filename: "{app}\anything-service.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated; Tasks: installservice; StatusMsg: "Refreshing AnythingService registration..."
+Filename: "{app}\anything-service.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated; Tasks: installservice; StatusMsg: "Installing and starting AnythingService..."
+Filename: "{app}\anything.exe"; Description: "{cm:LaunchProgram,Anything}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "sc.exe"; Parameters: "stop AnythingService"; Flags: runhidden waituntilterminated; RunOnceId: "StopAnythingService"
+Filename: "{app}\anything-service.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallAnythingService"

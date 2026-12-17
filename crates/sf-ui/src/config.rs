@@ -162,10 +162,25 @@ pub fn default_excludes() -> Vec<String> {
 
 impl AppConfig {
     pub fn config_path() -> PathBuf {
-        let base = std::env::var("LOCALAPPDATA")
+        #[cfg(windows)]
+        let dir = std::env::var("LOCALAPPDATA")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."));
-        base.join("Anything").join("config.ini")
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("Anything");
+        #[cfg(target_os = "macos")]
+        let dir = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("Library")
+            .join("Application Support")
+            .join("Anything");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let dir = std::env::var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("anything");
+        dir.join("config.ini")
     }
 
     pub fn load() -> Self {

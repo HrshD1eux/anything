@@ -1,0 +1,196 @@
+name: Release & Auto Version Bump
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump strategy
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+          - none
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version-bump:
+    name: Auto Version Bump & Tag
+    if: "!startsWith(github.event.head_commit.message, 'chore(release):') && !contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Compute and apply semver bump
+        id: bump
+        run: |
+          MODE="${{ github.event.inputs.bump || 'auto' }}"
+          python3 scripts/bump-version.py "$MODE" --update-lock
+
+      - name: Commit bumped version and push release tag
+        run: |
+          NEW_VER="${{ steps.bump.outputs.version }}"
+          TAG="${{ steps.bump.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet Cargo.toml Cargo.lock; then
+            git add Cargo.toml Cargo.lock
+            git commit -m "chore(release): ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists; skipping tag creation."
+          else
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "$TAG"
+          fi
+
+  package-windows:
+    name: Package Windows Setup (.exe + .zip)
+    needs: version-bump
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version-bump.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Run Windows tests
+        run: cargo test --workspace
+
+      - name: Build Windows setup installer and portable zip
+        shell: pwsh
+        run: |
+          ./scripts/package-windows.ps1 -Version "${{ needs.version-bump.outputs.version }}" -RequireInstaller
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+  package-macos:
+    name: Package macOS Setup (.dmg + .pkg)
+    needs: version-bump
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version-bump.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run macOS tests
+        run: cargo test --workspace
+
+      - name: Build macOS .app, .dmg, and .pkg installers
+        run: bash ./scripts/package-macos.sh "${{ needs.version-bump.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-setup
+          path: |
+            dist/*.dmg
+            dist/*.pkg
+
+  package-linux:
+    name: Package Linux Setup (.deb + .tar.gz)
+    needs: version-bump
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version-bump.outputs.tag }}
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            libgl1-mesa-dev \
+            dpkg
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Linux tests
+        run: cargo test --workspace
+
+      - name: Build Linux .deb and .tar.gz setup packages
+        run: bash ./scripts/package-linux.sh "${{ needs.version-bump.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-setup
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [version-bump, package-windows, package-macos, package-linux]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version-bump.outputs.tag }}
+          name: Anything ${{ needs.version-bump.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*

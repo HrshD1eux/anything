@@ -51,11 +51,25 @@ Run the test suite:
 cargo test --workspace
 ```
 
-Create a portable release bundle in `dist\Anything-win64`:
+Create platform setup bundles locally:
 
 ```powershell
+# Windows (portable .zip + Inno Setup .exe installer when ISCC.exe is installed)
 .\scripts\package-windows.ps1
 ```
+
+```bash
+# macOS (.app + .dmg + .pkg)
+./scripts/package-macos.sh
+
+# Linux (.deb + .tar.gz with install.sh)
+./scripts/package-linux.sh
+```
+
+## CI/CD & Automatic Versioning
+
+- **Continuous Integration** (`.github/workflows/ci.yml`): Validates builds and workspace tests across `windows-latest`, `macos-latest`, and `ubuntu-latest`.
+- **Automated Releases** (`.github/workflows/release.yml`): Automatically bumps the workspace SemVer (`patch`, `minor` for `feat:` commits, or `major` for `BREAKING CHANGE` / `!:` commits) via `scripts/bump-version.py`, tags `vX.Y.Z`, builds native Windows (`.exe` setup & `.zip`), macOS (`.dmg` & `.pkg`), and Linux (`.deb` & `.tar.gz`) setup packages, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
 
 ## Running
 

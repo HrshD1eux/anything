@@ -2251,6 +2251,7 @@ name = "sf-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "memchr",
  "rkyv",
  "rustc-hash",
@@ -2264,6 +2265,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "libc",
  "serde",
  "sf-core",
  "sf-query",
@@ -2276,6 +2278,7 @@ name = "sf-ntfs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "parking_lot",
  "rayon",
  "rustc-hash",

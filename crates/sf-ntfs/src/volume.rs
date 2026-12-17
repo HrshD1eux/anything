@@ -27,6 +27,7 @@ use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::mft::{parse_mft_record, select_canonical_names, ParsedMftRecord, FRN_MASK};
+pub use crate::ScanStats;
 
 const DRIVE_FIXED: u32 = 3;
 const GENERIC_READ_ACCESS: u32 = 0x8000_0000;
@@ -37,14 +38,6 @@ pub struct NtfsVolumeHandle {
     pub root_label: String,
     pub device_path: String,
     pub serial: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct ScanStats {
-    pub volume: String,
-    pub entries: usize,
-    pub elapsed_ms: u128,
-    pub used_raw_mft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,39 +1,41 @@
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+#[cfg(windows)]
+mod imp_windows {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
-use anyhow::{Context, Result};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
-    FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-};
-use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-};
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
-use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use anyhow::{Context, Result};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, HLOCAL,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
+        FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
+        PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-use crate::proto::{IpcRequest, IpcResponse, IPC_PROTOCOL_VERSION, PIPE_NAME};
+    use crate::proto::{IpcRequest, IpcResponse, IPC_PROTOCOL_VERSION, PIPE_NAME};
 
-const GENERIC_READ_WRITE: u32 = 0x8000_0000 | 0x4000_0000;
-const ERROR_PIPE_CONNECTED: u32 = 535;
-const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
-const FRAME_MAGIC: [u8; 4] = *b"ANY2";
+    const GENERIC_READ_WRITE: u32 = 0x8000_0000 | 0x4000_0000;
+    const ERROR_PIPE_CONNECTED: u32 = 535;
+    const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+    const FRAME_MAGIC: [u8; 4] = *b"ANY2";
 
-fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
 
 pub struct PipeHandle {
     handle: HANDLE,
@@ -414,11 +416,153 @@ where
         }
     }
 }
+} // mod imp_windows
+
+#[cfg(windows)]
+pub use imp_windows::*;
+
+#[cfg(unix)]
+mod imp_unix {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use anyhow::{Context, Result};
+
+    use crate::proto::{IpcRequest, IpcResponse, IPC_PROTOCOL_VERSION};
+
+    const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+    const FRAME_MAGIC: [u8; 4] = *b"ANY2";
+
+    fn socket_path() -> PathBuf {
+        if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+            let p = PathBuf::from(dir);
+            if p.exists() {
+                return p.join("anything.sock");
+            }
+        }
+        let uid = unsafe { libc::geteuid() };
+        PathBuf::from(format!("/tmp/anything-{uid}.sock"))
+    }
+
+    pub struct PipeHandle(UnixStream);
+
+    pub fn write_frame<T: serde::Serialize>(pipe: &PipeHandle, msg: &T) -> Result<()> {
+        let mut stream = &pipe.0;
+        let payload = bincode::serialize(msg)?;
+        let len = u32::try_from(payload.len()).context("IPC payload exceeds 4 GiB")?;
+        let mut frame = Vec::with_capacity(12 + payload.len());
+        frame.extend_from_slice(&FRAME_MAGIC);
+        frame.extend_from_slice(&IPC_PROTOCOL_VERSION.to_le_bytes());
+        frame.extend_from_slice(&len.to_le_bytes());
+        frame.extend_from_slice(&payload);
+        stream.write_all(&frame)?;
+        stream.flush()?;
+        Ok(())
+    }
+
+    pub fn read_frame<T: serde::de::DeserializeOwned>(pipe: &PipeHandle) -> Result<T> {
+        let mut stream = &pipe.0;
+        let mut header = [0u8; 12];
+        stream.read_exact(&mut header)?;
+        if header[0..4] != FRAME_MAGIC {
+            anyhow::bail!(
+                "IPC protocol mismatch (unknown frame magic; expected v{}). Restart `anything-service`.",
+                IPC_PROTOCOL_VERSION
+            );
+        }
+        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        if version != IPC_PROTOCOL_VERSION {
+            anyhow::bail!(
+                "IPC protocol version mismatch (daemon or client is v{version}, expected v{IPC_PROTOCOL_VERSION}). Restart `anything-service`."
+            );
+        }
+        let len = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+        if len == 0 || len > MAX_FRAME_BYTES {
+            anyhow::bail!("invalid IPC frame length: {len}");
+        }
+        let mut payload = vec![0u8; len];
+        stream.read_exact(&mut payload)?;
+        let msg = bincode::deserialize(&payload)?;
+        Ok(msg)
+    }
+
+    pub fn connect_and_send(req: &IpcRequest) -> Result<IpcResponse> {
+        let path = socket_path();
+        let stream = UnixStream::connect(&path)
+            .with_context(|| format!("Anything service is not running ({})", path.display()))?;
+        let handle = PipeHandle(stream);
+        write_frame(&handle, req)?;
+        read_frame(&handle)
+    }
+
+    pub struct PipeServer {
+        listener: Option<UnixListener>,
+        path: PathBuf,
+    }
+
+    impl PipeServer {
+        pub fn new() -> Self {
+            let path = socket_path();
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).ok();
+            if let Some(ref l) = listener {
+                let _ = l.set_nonblocking(true);
+            }
+            Self { listener, path }
+        }
+
+        pub fn accept_next(&self, stop: &AtomicBool) -> Result<Option<PipeHandle>> {
+            let Some(ref listener) = self.listener else {
+                anyhow::bail!("failed to bind Unix socket at {}", self.path.display());
+            };
+            while !stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        return Ok(Some(PipeHandle(stream)));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    impl Drop for PipeServer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    impl Default for PipeServer {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    pub fn serve_single_connection<F>(handle: PipeHandle, handler: F)
+    where
+        F: FnOnce(IpcRequest) -> IpcResponse,
+    {
+        if let Ok(req) = read_frame::<IpcRequest>(&handle) {
+            let resp = handler(req);
+            let _ = write_frame(&handle, &resp);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub use imp_unix::*;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::proto::{IpcDupeMode, IpcSearchModes, IpcSortDir, IpcSortField};
+    use crate::proto::{IpcDupeMode, IpcRequest, IpcSearchModes, IpcSortDir, IpcSortField};
 
     #[test]
     fn bincode_roundtrip_ipc_messages() {

@@ -5,11 +5,16 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use anyhow::Result;
 use parking_lot::RwLock;
+#[cfg(windows)]
 use rustc_hash::FxHashMap;
-use sf_core::{filetime_to_unix_secs, SearchIndex, VolumeInfo, FLAG_DIR, NO_PARENT};
+use sf_core::{SearchIndex, VolumeInfo, FLAG_DIR, NO_PARENT};
+#[cfg(windows)]
 use tracing::{debug, warn};
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, WAIT_OBJECT_0};
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
     ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
@@ -18,15 +23,21 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
     FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+#[cfg(windows)]
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use crate::volume::{to_wide, ScanStats};
+#[cfg(windows)]
+use crate::volume::to_wide;
+use crate::ScanStats;
 
+#[cfg(windows)]
 const DRIVE_FIXED: u32 = 3;
 
 /// Lists root paths of fixed non-NTFS volumes (e.g., exFAT, FAT32, ReFS) so the daemon
 /// can index the entire desktop, not just NTFS drives.
+#[cfg(windows)]
 pub fn enumerate_non_ntfs_fixed_roots() -> Vec<PathBuf> {
     let mut buf = vec![0u16; 512];
     let len = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
@@ -78,11 +89,15 @@ pub fn index_directory_walk_with_id(
 ) -> Result<(ScanStats, u16)> {
     let t0 = Instant::now();
     let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let root_label = canonical
+    let mut root_label = canonical
         .to_string_lossy()
         .trim_start_matches("\\\\?\\")
-        .trim_end_matches('\\')
         .to_string();
+    if cfg!(windows) {
+        root_label = root_label.trim_end_matches('\\').to_string();
+    } else if root_label.len() > 1 {
+        root_label = root_label.trim_end_matches('/').to_string();
+    }
 
     let vol_id = index.add_volume(VolumeInfo {
         id: 0,
@@ -105,11 +120,22 @@ pub fn index_directory_walk_with_id(
             continue;
         };
         for entry in entries.flatten() {
+            let entry_path = entry.path();
+            #[cfg(target_os = "linux")]
+            if matches!(
+                entry_path.to_str(),
+                Some("/proc" | "/sys" | "/dev" | "/run")
+            ) {
+                continue;
+            }
             let name_os = entry.file_name();
             let name = name_os.to_string_lossy();
-            let Ok(meta) = entry.metadata() else {
+            let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
                 continue;
             };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
             let is_dir = meta.is_dir();
             let size = if is_dir { 0 } else { meta.len() };
             let mtime = meta
@@ -123,7 +149,7 @@ pub fn index_directory_walk_with_id(
             let id = index.insert_entry(vol_id, None, parent_id, &name, size, mtime, flags);
             count += 1;
             if is_dir {
-                stack.push((entry.path(), id));
+                stack.push((entry_path, id));
             }
         }
     }
@@ -139,12 +165,41 @@ pub fn index_directory_walk_with_id(
     ))
 }
 
+#[cfg(not(windows))]
+pub fn enumerate_non_ntfs_fixed_roots() -> Vec<PathBuf> {
+    if let Ok(home) = std::env::var("HOME") {
+        let pb = PathBuf::from(&home);
+        if pb.exists() {
+            return vec![pb];
+        }
+    }
+    vec![PathBuf::from("/")]
+}
+
 pub fn index_directory_walk(index: &mut SearchIndex, root: &Path) -> Result<ScanStats> {
     let (stats, _) = index_directory_walk_with_id(index, root)?;
     Ok(stats)
 }
 
+#[cfg(not(windows))]
+pub fn spawn_directory_watcher(
+    _index: Arc<RwLock<SearchIndex>>,
+    volume_id: u16,
+    _root: PathBuf,
+    stop_flag: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name(format!("dir-watcher-{volume_id}"))
+        .spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        })
+        .expect("spawn directory watcher")
+}
+
 /// Spawns a live `ReadDirectoryChangesW` watcher for a walked/non-NTFS directory tree.
+#[cfg(windows)]
 pub fn spawn_directory_watcher(
     index: Arc<RwLock<SearchIndex>>,
     volume_id: u16,
@@ -273,6 +328,7 @@ pub fn spawn_directory_watcher(
         .expect("spawn directory watcher")
 }
 
+#[cfg(windows)]
 fn build_rel_path_map(index: &SearchIndex, volume_id: u16) -> FxHashMap<String, u32> {
     let mut map = FxHashMap::default();
     let root_id = index.volumes[volume_id as usize].root_entry_id;
@@ -299,6 +355,7 @@ fn build_rel_path_map(index: &SearchIndex, volume_id: u16) -> FxHashMap<String, 
     map
 }
 
+#[cfg(windows)]
 fn apply_dir_changes(
     index: &Arc<RwLock<SearchIndex>>,
     volume_id: u16,
@@ -404,6 +461,7 @@ fn apply_dir_changes(
     index.write().compact_if_needed();
 }
 
+#[cfg(windows)]
 fn resolve_parent_id(
     path_map: &FxHashMap<String, u32>,
     root_entry_id: u32,
@@ -418,6 +476,7 @@ fn resolve_parent_id(
     }
 }
 
+#[cfg(windows)]
 fn insert_or_update_walked(
     index: &Arc<RwLock<SearchIndex>>,
     volume_id: u16,
@@ -452,9 +511,4 @@ fn insert_or_update_walked(
     }
     let id = idx.insert_entry(volume_id, None, parent_id, name, size, mtime, flags);
     path_map.insert(rel_key, id);
-}
-
-#[allow(dead_code)]
-fn _unused_filetime_keep(_ft: i64) -> i64 {
-    filetime_to_unix_secs(_ft)
 }
