@@ -36,6 +36,7 @@ use crate::preview::{ItemPreview, PreviewWorker};
 use crate::theme::{apply_theme, install_fonts, ThemePalette};
 use crate::tray::{acquire_single_instance, TrayEvent, TrayHost};
 
+pub const APP_ID: &str = "com.hrshd1eux.anything";
 const PAGE_WINDOW: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3441,8 +3442,9 @@ impl SearchApp {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "Anything v{} — Open-source under the MIT License",
-                                env!("CARGO_PKG_VERSION")
+                                "Anything v{} ({}) — Open-source under the MIT License",
+                                env!("CARGO_PKG_VERSION"),
+                                APP_ID,
                             ))
                             .size(11.5)
                             .color(p.text_primary),
@@ -4117,6 +4119,7 @@ fn install_ui_panic_hook() {
 
 fn main() -> eframe::Result<()> {
     install_ui_panic_hook();
+    shell::set_app_user_model_id(APP_ID);
 
     let Some(_single_instance) = acquire_single_instance() else {
         return Ok(());

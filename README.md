@@ -79,6 +79,15 @@ Download installers or portable archives from **[GitHub Releases](https://github
 | **macOS** | `Anything-<ver>-macos-<arch>.dmg` / `.pkg` | `Anything-<ver>-macos-<arch>-portable.tar.gz` / `.zip` |
 | **Linux** | `anything_<ver>_amd64.deb` | `anything-<ver>-linux-x86_64.tar.gz` |
 
+Verify release checksums using the attached signature and repository public key (`packaging/signing-pub.pem`):
+
+```bash
+sha256sum -c SHA256SUMS.txt
+openssl dgst -sha256 -verify signing-pub.pem -signature SHA256SUMS.txt.sig SHA256SUMS.txt
+```
+
+> **App ID:** `com.hrshd1eux.anything`. Windows releases and release manifests are signed via repository CI secrets (`WINDOWS_CERT_PFX_BASE64`, `RELEASE_SIGNING_KEY_PEM`). Because the Windows code-signing certificate is self-issued (not yet CA-backed OV/EV), Windows SmartScreen and macOS Gatekeeper may still warn until a commercial CA / Apple Developer ID certificate is substituted into those secrets.
+
 ### Building from Source
 
 ```powershell

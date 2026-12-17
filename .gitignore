@@ -8,6 +8,12 @@
 GEMINI.md
 gemini.md
 
+# Certificates and private keys (never commit)
+*.pfx
+*.p12
+*.key
+*.crt
+
 # Runtime snapshots, logs, and OS metadata
 *.bin
 *.tmp

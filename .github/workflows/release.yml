@@ -90,10 +90,16 @@ jobs:
       - name: Run Windows tests
         run: cargo test --workspace
 
-      - name: Build Windows setup installer and portable zip
+      - name: Build & sign Windows setup installer and portable zip
         shell: pwsh
+        env:
+          APP_ID: ${{ vars.APP_ID || 'com.hrshd1eux.anything' }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
         run: |
-          ./scripts/package-windows.ps1 -Version "${{ needs.version-bump.outputs.version }}" -RequireInstaller
+          $reqSig = ("${{ vars.ENABLE_CODE_SIGNING }}" -eq "true") -and (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64))
+          ./scripts/package-windows.ps1 -Version "${{ needs.version-bump.outputs.version }}" -AppId "$env:APP_ID" -RequireInstaller -RequireSignature:$reqSig
 
       - uses: actions/upload-artifact@v4
         with:
@@ -119,7 +125,12 @@ jobs:
       - name: Run macOS tests
         run: cargo test --workspace
 
-      - name: Build macOS .dmg, .pkg, and portable archives
+      - name: Build & sign macOS .dmg, .pkg, and portable archives
+        env:
+          APP_ID: ${{ vars.APP_ID || 'com.hrshd1eux.anything' }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
         run: bash ./scripts/package-macos.sh "${{ needs.version-bump.outputs.version }}"
 
       - uses: actions/upload-artifact@v4
@@ -162,6 +173,8 @@ jobs:
         run: cargo test --workspace
 
       - name: Build Linux .deb and portable tar.gz
+        env:
+          APP_ID: ${{ vars.APP_ID || 'com.hrshd1eux.anything' }}
         run: bash ./scripts/package-linux.sh "${{ needs.version-bump.outputs.version }}"
 
       - uses: actions/upload-artifact@v4
@@ -189,10 +202,20 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256 checksums
-        working-directory: release-assets
+      - name: Generate SHA256 checksums & cryptographic manifest signature
+        env:
+          RELEASE_SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY_PEM }}
         run: |
+          cd release-assets
           sha256sum * > SHA256SUMS.txt
+          if [ -n "${RELEASE_SIGNING_KEY_PEM:-}" ]; then
+            printf '%s\n' "$RELEASE_SIGNING_KEY_PEM" > ../rel_priv.pem
+            openssl dgst -sha256 -sign ../rel_priv.pem -out SHA256SUMS.txt.sig SHA256SUMS.txt
+            rm -f ../rel_priv.pem
+          fi
+          if [ -f ../packaging/signing-pub.pem ]; then
+            cp ../packaging/signing-pub.pem signing-pub.pem
+          fi
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release

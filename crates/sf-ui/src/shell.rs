@@ -19,13 +19,21 @@ mod imp {
     };
     use windows::Win32::UI::Shell::{
         ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop, SHFileOperationW,
-        ShellExecuteExW, ShellExecuteW, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-        FOF_NOERRORUI, FO_DELETE, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+        SetCurrentProcessExplicitAppUserModelID, ShellExecuteExW, ShellExecuteW, DROPFILES,
+        FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FO_DELETE, SEE_MASK_INVOKEIDLIST,
+        SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     pub fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn set_app_user_model_id(app_id: &str) {
+        let wide = to_wide(app_id);
+        unsafe {
+            let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide.as_ptr()));
+        }
     }
 
     pub fn open_item(full_path: &str) {
@@ -314,6 +322,8 @@ mod imp {
     }
 
     pub fn start_drag_drop(_full_path: String) {}
+
+    pub fn set_app_user_model_id(_app_id: &str) {}
 
     pub fn launch_elevated_service(_arg: &str) -> Result<(), String> {
         let Ok(cur_exe) = std::env::current_exe() else {

@@ -6,6 +6,7 @@ if [ -z "$VERSION" ]; then
   VERSION="$(python3 -c 'import re; print(re.search(r"version\s*=\s*\"(\d+\.\d+\.\d+)\"", open("Cargo.toml").read()).group(1))')"
 fi
 
+APP_ID="${APP_ID:-com.hrshd1eux.anything}"
 ARCH="$(uname -m)"
 DIST_DIR="${DIST_DIR:-dist}"
 mkdir -p "$DIST_DIR"
@@ -32,7 +33,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleExecutable</key>
   <string>anything</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.hrshd1eux.anything</string>
+  <string>${APP_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -55,43 +56,13 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Generate a clean PNG icon and convert it into Anything.icns via sips + iconutil
+# Build Anything.icns from the repo's official docs/assets/icon.png (or generate fallback if missing)
 ICON_PNG="$STAGE_DIR/icon_512.png"
-python3 - <<'PY' "$ICON_PNG"
-import struct, sys, zlib
-
-size = 512
-rows = []
-cx, cy = 220, 220
-for y in range(size):
-    row = bytearray([0])
-    for x in range(size):
-        # Rounded square background (#2276E6) with white magnifying glass
-        dx = max(abs(x - 255.5) - 180, 0)
-        dy = max(abs(y - 255.5) - 180, 0)
-        inside = (dx * dx + dy * dy) <= 64 * 64
-        if not inside:
-            row.extend((0, 0, 0, 0))
-            continue
-        r, g, b, a = 34, 118, 230, 255
-        dist = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-        if 76 <= dist <= 108:
-            r, g, b = 255, 255, 255
-        elif 280 <= x <= 410 and 280 <= y <= 410 and abs(x - y) <= 22:
-            r, g, b = 255, 255, 255
-        row.extend((r, g, b, a))
-    rows.append(bytes(row))
-
-raw = zlib.compress(b"".join(rows), 9)
-def chunk(tag, data):
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-png = b"\x89PNG\r\n\x1a\n"
-png += chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-png += chunk(b"IDAT", raw)
-png += chunk(b"IEND", b"")
-open(sys.argv[1], "wb").write(png)
-PY
+if [ -f "docs/assets/icon.png" ]; then
+  sips -z 512 512 "docs/assets/icon.png" --out "$ICON_PNG" >/dev/null
+else
+  cp "docs/assets/icon-32.png" "$ICON_PNG"
+fi
 
 ICONSET="$STAGE_DIR/Anything.iconset"
 mkdir -p "$ICONSET"
@@ -106,6 +77,44 @@ sips -z 512 512   "$ICON_PNG" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
 sips -z 512 512   "$ICON_PNG" --out "$ICONSET/icon_512x512.png" >/dev/null
 iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/Anything.icns"
 
+# Code signing: use Apple Developer ID certificate if MACOS_CERT_P12_BASE64 is configured;
+# otherwise apply designated ad-hoc signature bound to ${APP_ID} so Apple Silicon accepts Mach-O slices cleanly.
+SIGN_ID="-"
+TEMP_KEYCHAIN=""
+cleanup_keychain() {
+  if [ -n "$TEMP_KEYCHAIN" ]; then
+    security delete-keychain "$TEMP_KEYCHAIN" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_keychain EXIT
+
+if [ -n "${MACOS_CERT_P12_BASE64:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
+  TEMP_KEYCHAIN="$RUNNER_TEMP/anything-build.keychain-db"
+  KEYCHAIN_PASS="${MACOS_KEYCHAIN_PASSWORD:-temp_keychain_pass}"
+  P12_PATH="$STAGE_DIR/cert.p12"
+  echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$P12_PATH"
+  security create-keychain -p "$KEYCHAIN_PASS" "$TEMP_KEYCHAIN"
+  security set-keychain-settings -lut 21600 "$TEMP_KEYCHAIN"
+  security unlock-keychain -p "$KEYCHAIN_PASS" "$TEMP_KEYCHAIN"
+  security import "$P12_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$TEMP_KEYCHAIN"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$TEMP_KEYCHAIN"
+  security list-keychains -d user -s "$TEMP_KEYCHAIN"
+  SIGN_ID="$(security find-identity -v -p codesigning "$TEMP_KEYCHAIN" | awk -F'"' '/Developer ID Application|Code Signing/{print $2; exit}')"
+  SIGN_ID="${SIGN_ID:--}"
+  rm -f "$P12_PATH"
+fi
+
+if [ "$SIGN_ID" = "-" ]; then
+  codesign --force --deep --sign - --identifier "${APP_ID}" "$APP_DIR"
+  codesign --force --sign - --identifier "${APP_ID}.service" "target/release/anything-service"
+  codesign --force --sign - --identifier "${APP_ID}.cli" "target/release/anything-cli"
+else
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}" "$APP_DIR"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}.service" "target/release/anything-service"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}.cli" "target/release/anything-cli"
+fi
+codesign --verify --deep --strict "$APP_DIR"
+
 # Create .dmg image with Applications drag-link
 DMG_SRC="$STAGE_DIR/dmg-root"
 mkdir -p "$DMG_SRC"
@@ -117,6 +126,9 @@ ln -s /Applications "$DMG_SRC/Applications"
 DMG_OUT="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}.dmg"
 rm -f "$DMG_OUT"
 hdiutil create -volname "Anything ${VERSION}" -srcfolder "$DMG_SRC" -ov -format UDZO "$DMG_OUT"
+if [ "$SIGN_ID" != "-" ]; then
+  codesign --force --timestamp --sign "$SIGN_ID" "$DMG_OUT"
+fi
 
 # Create .pkg installer (installs Anything.app into /Applications and CLI/service into /usr/local/bin)
 PKG_ROOT="$STAGE_DIR/pkg-root"
@@ -129,7 +141,7 @@ PKG_OUT="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}.pkg"
 rm -f "$PKG_OUT"
 pkgbuild \
   --root "$PKG_ROOT" \
-  --identifier "io.github.hrshd1eux.anything" \
+  --identifier "${APP_ID}" \
   --version "$VERSION" \
   --install-location "/" \
   "$PKG_OUT"
@@ -153,5 +165,5 @@ PORT_ZIP="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}-portable.zip"
 rm -f "$PORT_ZIP"
 (cd "$STAGE_DIR" && ditto -c -k --sequesterRsrc --keepParent "Anything-${VERSION}-macos-${ARCH}-portable" "../../$PORT_ZIP")
 
-echo "Created macOS artifacts:"
+echo "Created macOS artifacts ($APP_ID):"
 ls -lh "$DMG_OUT" "$PKG_OUT" "$PORT_TGZ" "$PORT_ZIP"

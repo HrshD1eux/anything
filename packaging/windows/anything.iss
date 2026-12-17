@@ -1,6 +1,9 @@
 ; Inno Setup 6 installer script for Anything (Windows x64)
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.1"
+#endif
+#ifndef AppId
+  #define AppId "com.hrshd1eux.anything"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\.."
@@ -10,7 +13,7 @@
 #endif
 
 [Setup]
-AppId={{8D7E4E5A-9A2B-4C4D-9B72-5C8C7F94B101}
+AppId={#AppId}
 AppName=Anything
 AppVersion={#AppVersion}
 AppPublisher=Anything Contributors
