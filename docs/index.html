@@ -313,8 +313,8 @@ cargo test --workspace</code></pre>
             { title: 'Windows Portable (.zip)', sub: 'Extract and run anywhere · No install needed', url: `${base}/Anything-${ver}-win64-portable.zip`, name: `Anything-${ver}-win64-portable.zip` }
           ],
           cli: [
-            { label: 'PowerShell (Direct, installs portable + PATH)', cmd: 'irm https://hrshd1eux.github.io/anything/install.ps1 | iex' },
             { label: 'Scoop (Free bucket in this repo)', cmd: 'scoop bucket add anything https://github.com/HrshD1eux/anything && scoop install anything' },
+            { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli' },
             { label: 'Winget (Local manifest from cloned repo)', cmd: 'winget install -m packaging/winget/HrshD1eux.Anything/' }
           ]
         },
@@ -327,18 +327,17 @@ cargo test --workspace</code></pre>
             { title: 'macOS Portable (.zip)', sub: 'ZIP archive for Finder extraction', url: `${base}/Anything-${ver}-macos-arm64-portable.zip`, name: `Anything-${ver}-macos-arm64-portable.zip` }
           ],
           cli: [
-            { label: 'Shell (Direct curl installer)', cmd: 'curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash' },
-            { label: 'Homebrew Cask (Free tap in this repo)', cmd: 'brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything' }
+            { label: 'Homebrew Cask (Free tap in this repo)', cmd: 'brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything' },
+            { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli' }
           ]
         },
         linux: {
           label: 'Linux (x86_64)',
           files: [
-            { title: 'Debian / Ubuntu (.deb)', sub: 'Includes .desktop entry, icon & systemd user unit', url: `${base}/anything_${ver}_amd64.deb`, name: `anything_${ver}_amd64.deb` },
-            { title: 'Linux Portable (.tar.gz)', sub: 'Works on any distro · includes install.sh', url: `${base}/anything-${ver}-linux-x86_64.tar.gz`, name: `anything-${ver}-linux-x86_64.tar.gz` }
+            { title: 'Debian / Ubuntu (.deb)', sub: 'Includes .desktop entry, icon & optional disabled systemd user unit', url: `${base}/anything_${ver}_amd64.deb`, name: `anything_${ver}_amd64.deb` },
+            { title: 'Linux Portable (.tar.gz)', sub: 'Works on any distro · standalone verified archive', url: `${base}/anything-${ver}-linux-x86_64.tar.gz`, name: `anything-${ver}-linux-x86_64.tar.gz` }
           ],
           cli: [
-            { label: 'Shell (Direct curl installer)', cmd: 'curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash' },
             { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli' }
           ]
         }

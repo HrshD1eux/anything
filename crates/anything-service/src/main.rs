@@ -57,7 +57,7 @@ const IPC_QUEUE_CAPACITY: usize = 128;
 const SNAPSHOT_INTERVAL_SECS: u64 = 300;
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "anything-service", about = "Anything indexing daemon")]
+#[command(name = "anything-service", version, about = "Anything indexing daemon")]
 struct Args {
     /// Run in foreground console mode instead of Windows Service Control Manager.
     #[arg(long)]
@@ -126,8 +126,13 @@ fn main() -> Result<()> {
         if args.install || args.uninstall {
             anyhow::bail!("--install / --uninstall are Windows Service commands; run `anything-service --console` on macOS/Linux.");
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        run_daemon(args.walk, args.includes, args.snapshot, args.http, stop)
+        if args.console || args.walk.is_some() {
+            let stop = Arc::new(AtomicBool::new(false));
+            run_daemon(args.walk, args.includes, args.snapshot, args.http, stop)
+        } else {
+            println!("Anything indexing daemon. Run with `--console` or `--walk <path>` (see `--help`).");
+            Ok(())
+        }
     }
 }
 
@@ -879,6 +884,12 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
             } else {
                 bind_addr.trim().to_string()
             };
+            if enabled && !http_server::is_loopback_bind(&addr) {
+                guard.enabled = false;
+                return IpcResponse::Error(
+                    "UI toggles only allow loopback HTTP binds (127.0.0.1:8088 / localhost:8088). Use CLI --http for custom addresses.".into(),
+                );
+            }
             guard.bind_addr = addr.clone();
             guard.enabled = enabled;
             if enabled {

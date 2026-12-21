@@ -4704,6 +4704,33 @@ fn install_ui_panic_hook() {
 }
 
 fn main() -> eframe::Result<()> {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    for arg in &raw_args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "Anything {}\nUsage: anything [--walk <PATH>] [--query <QUERY>] [--view search|disk|dupes] [--theme light|dark|classic]",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!("anything {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!(
+            "anything {}: no graphical display detected (DISPLAY/WAYLAND_DISPLAY unset). Use anything-cli or pass --help.",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+
     install_ui_panic_hook();
     shell::set_app_user_model_id(APP_ID);
 
@@ -4711,7 +4738,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     };
 
-    let mut args = std::env::args().skip(1);
+    let mut args = raw_args.into_iter();
     let mut walk_path: Option<PathBuf> = None;
     let mut initial_query: Option<String> = None;
     let mut initial_view = AppView::Search;

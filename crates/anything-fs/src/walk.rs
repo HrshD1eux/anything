@@ -135,6 +135,24 @@ pub fn index_directory_walk_with_id(
                 continue;
             }
             let is_dir = meta.is_dir();
+            if is_dir
+                && matches!(
+                    name.as_ref(),
+                    ".ssh"
+                        | ".gnupg"
+                        | ".mozilla"
+                        | ".aws"
+                        | ".kube"
+                        | ".docker"
+                        | ".password-store"
+                        | "chromium"
+                        | "google-chrome"
+                        | "BraveSoftware"
+                        | "Keychains"
+                )
+            {
+                continue;
+            }
             let size = if is_dir { 0 } else { meta.len() };
             let mtime = meta
                 .modified()

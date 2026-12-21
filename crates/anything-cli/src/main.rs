@@ -27,7 +27,7 @@ impl From<CliSort> for SortField {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "anything-cli", about = "Anything CLI client")]
+#[command(name = "anything-cli", version, about = "Anything CLI client")]
 struct Args {
     /// Search query (instant filter syntax).
     query: Vec<String>,

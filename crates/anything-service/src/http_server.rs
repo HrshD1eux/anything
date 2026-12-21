@@ -1,15 +1,15 @@
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use parking_lot::RwLock;
 use anything_core::SearchIndex;
 use anything_query::{
     execute_query_ids_with_lock, materialize_rows, SearchModes, SortDir, SortField,
 };
+use parking_lot::RwLock;
 use tracing::{info, warn};
 
 const INDEX_HTML: &str = r#"<!doctype html>
@@ -17,7 +17,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Anything — LAN Search</title>
+<title>Anything — Local Web Search</title>
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
@@ -79,7 +79,7 @@ function esc(s) {
 }
 async function run() {
   const url = `/api/search?q=${encodeURIComponent(q.value)}&sort=${sort.value}&dir=${dir.value}&limit=200`;
-  const r = await fetch(url);
+  const r = await fetch(url, { credentials: 'same-origin' });
   const d = await r.json();
   meta.textContent = `${d.total_hits.toLocaleString()} matches / ${d.total_indexed.toLocaleString()} objects (${(d.elapsed_us/1000).toFixed(2)} ms)`;
   rows.innerHTML = d.rows.map(x =>
@@ -103,10 +103,20 @@ pub struct HttpServerHandle {
 impl HttpServerHandle {
     pub fn stop_and_join(self) {
         self.stop.store(true, Ordering::Relaxed);
-        // Poke listener once so accept wakes immediately.
         let _ = TcpStream::connect(&self.bind_addr);
         let _ = self.join.join();
     }
+}
+
+pub fn is_loopback_bind(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    if trimmed.to_ascii_lowercase().starts_with("localhost:") {
+        return true;
+    }
+    trimmed
+        .parse::<SocketAddr>()
+        .map(|s| s.ip().is_loopback())
+        .unwrap_or(false)
 }
 
 pub fn spawn_http_server(
@@ -115,6 +125,10 @@ pub fn spawn_http_server(
 ) -> std::io::Result<HttpServerHandle> {
     let listener = TcpListener::bind(&bind_addr)?;
     listener.set_nonblocking(true)?;
+    let local_loopback = is_loopback_bind(&bind_addr);
+    if !local_loopback {
+        warn!(addr = %bind_addr, "HTTP server bound to non-loopback address; indexed file metadata is exposed to reachable clients");
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
     let addr_log = bind_addr.clone();
@@ -127,7 +141,9 @@ pub fn spawn_http_server(
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let idx = Arc::clone(&index);
-                        std::thread::spawn(move || handle_http_client(stream, idx));
+                        std::thread::spawn(move || {
+                            handle_http_client(stream, idx, local_loopback);
+                        });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(60));
@@ -147,7 +163,11 @@ pub fn spawn_http_server(
     })
 }
 
-fn handle_http_client(mut stream: TcpStream, index: Arc<RwLock<SearchIndex>>) {
+fn handle_http_client(
+    mut stream: TcpStream,
+    index: Arc<RwLock<SearchIndex>>,
+    loopback_only: bool,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(match stream.try_clone() {
@@ -155,9 +175,67 @@ fn handle_http_client(mut stream: TcpStream, index: Arc<RwLock<SearchIndex>>) {
         Err(_) => return,
     });
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line).is_err() {
+    if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
         return;
     }
+
+    let mut host_hdr: Option<String> = None;
+    let mut origin_hdr: Option<String> = None;
+    let mut fetch_site_hdr: Option<String> = None;
+    for _ in 0..64 {
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim();
+            let val = v.trim().to_string();
+            if key.eq_ignore_ascii_case("host") {
+                host_hdr = Some(val);
+            } else if key.eq_ignore_ascii_case("origin") {
+                origin_hdr = Some(val);
+            } else if key.eq_ignore_ascii_case("sec-fetch-site") {
+                fetch_site_hdr = Some(val);
+            }
+        }
+    }
+
+    // Block cross-site browser requests and DNS-rebinding Host headers.
+    if let Some(ref site) = fetch_site_hdr {
+        if site.eq_ignore_ascii_case("cross-site") {
+            write_forbidden(&mut stream, "Cross-site requests are blocked");
+            return;
+        }
+    }
+    if loopback_only {
+        if let Some(ref h) = host_hdr {
+            let hostname = extract_host_without_port(h);
+            if !matches!(
+                hostname.to_ascii_lowercase().as_str(),
+                "127.0.0.1" | "localhost" | "::1" | "[::1]"
+            ) {
+                write_forbidden(&mut stream, "Invalid Host header for loopback server");
+                return;
+            }
+        }
+    }
+    if let Some(ref origin) = origin_hdr {
+        let orig_host = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .map(|s| s.split('/').next().unwrap_or(""))
+            .unwrap_or("");
+        let req_host = host_hdr.as_deref().unwrap_or("");
+        if !req_host.is_empty() && !orig_host.eq_ignore_ascii_case(req_host) {
+            write_forbidden(&mut stream, "Cross-origin requests are blocked");
+            return;
+        }
+    }
+
     let path_and_q = req_line.split_whitespace().nth(1).unwrap_or("/");
     let (path, query_str) = match path_and_q.split_once('?') {
         Some((p, q)) => (p, q),
@@ -166,7 +244,7 @@ fn handle_http_client(mut stream: TcpStream, index: Arc<RwLock<SearchIndex>>) {
 
     if path == "/" || path == "/index.html" {
         let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             INDEX_HTML.len(),
             INDEX_HTML
         );
@@ -256,7 +334,7 @@ fn handle_http_client(mut stream: TcpStream, index: Arc<RwLock<SearchIndex>>) {
         };
 
         let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         );
@@ -265,6 +343,26 @@ fn handle_http_client(mut stream: TcpStream, index: Arc<RwLock<SearchIndex>>) {
     }
 
     let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+}
+
+fn write_forbidden(stream: &mut TcpStream, msg: &str) {
+    let resp = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        msg.len(),
+        msg
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn extract_host_without_port(host: &str) -> &str {
+    if host.starts_with('[') {
+        host.split(']')
+            .next()
+            .map(|s| &host[..=s.len()])
+            .unwrap_or(host)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    }
 }
 
 fn push_json_str(out: &mut String, s: &str) {

@@ -76,20 +76,13 @@ All timings below were directly measured on Windows 11 hardware (`A:`, `C:`, `F:
 
 Use the **in-page OS download selector** on **[hrshd1eux.github.io/anything](https://hrshd1eux.github.io/anything/)** (select Windows, macOS, or Linux for direct downloads without redirection), or install from your terminal:
 
-### Free Direct CLI Installers (Work Immediately)
+### Package Managers & Verified Installs
 
-- **Windows (PowerShell — downloads portable release, verifies SHA-256, adds to user `PATH`):**
-  ```powershell
-  irm https://hrshd1eux.github.io/anything/install.ps1 | iex
-  ```
+- **Rustyard (Windows, macOS, Linux):** `rustyard install anything` (after registry listing merges)
 - **Windows (Scoop — free bucket hosted directly in this repo):**
   ```powershell
   scoop bucket add anything https://github.com/HrshD1eux/anything
   scoop install anything
-  ```
-- **macOS & Linux (`curl | bash` — verifies SHA-256 and installs to `~/.local/bin`):**
-  ```bash
-  curl -fsSL https://hrshd1eux.github.io/anything/install.sh | bash
   ```
 - **macOS (Homebrew Cask — free tap hosted directly in this repo):**
   ```bash
@@ -100,7 +93,7 @@ Use the **in-page OS download selector** on **[hrshd1eux.github.io/anything](htt
   ```bash
   cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli
   ```
-- **Winget (`microsoft/winget-pkgs`):** Ready-to-submit manifests live under `packaging/winget/HrshD1eux.Anything/` (`HrshD1eux.Anything`). `winget install HrshD1eux.Anything` becomes live once submitted via PR (`wingetcreate submit packaging/winget/HrshD1eux.Anything/`); locally you can run `winget install -m packaging/winget/HrshD1eux.Anything/` when local manifests are enabled.
+- **Winget (`microsoft/winget-pkgs`):** Ready-to-submit manifests live under `packaging/winget/HrshD1eux.Anything/` (`HrshD1eux.Anything`). Locally you can run `winget install -m packaging/winget/HrshD1eux.Anything/` when local manifests are enabled.
 
 ### Manual Packages & Verification
 
@@ -109,6 +102,10 @@ Use the **in-page OS download selector** on **[hrshd1eux.github.io/anything](htt
 | **Windows (x64)** | `Anything-<ver>-win64-setup.exe` | `Anything-<ver>-win64-portable.zip` |
 | **macOS** | `Anything-<ver>-macos-<arch>.dmg` / `.pkg` | `Anything-<ver>-macos-<arch>-portable.tar.gz` / `.zip` |
 | **Linux** | `anything_<ver>_amd64.deb` | `anything-<ver>-linux-x86_64.tar.gz` |
+
+> **Linux `.deb` systemd user service note:** The `.deb` package places an optional user unit at `/usr/lib/systemd/user/com.hrshd1eux.anything.service` (`anything-service --console`). It is **disabled by default** on install and never starts automatically unless you explicitly opt in with `systemctl --user enable --now com.hrshd1eux.anything.service`.
+>
+> **HTTP server security note:** The optional built-in `--http` search server removes cross-origin `*` CORS headers, blocks `Sec-Fetch-Site: cross-site` / external `Origin` requests, validates loopback `Host` headers against DNS rebinding, and restricts GUI toggling in **Options** to loopback (`127.0.0.1`).
 
 Verify release checksums using the attached signature and repository public key (`packaging/signing-pub.pem`):
 
