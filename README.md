@@ -1,5 +1,7 @@
 # Anything
 
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/anything/)
+
 Fast, open-source desktop file search, disk-usage analyzer, and duplicate finder written in Rust — inspired by classic instant NTFS desktop search utilities while adding integrated folder size analysis, content search, fuzzy matching, and `BLAKE3` duplicate verification.
 
 **[Website & Direct Downloads](https://hrshd1eux.github.io/anything/)** · **[Privacy Policy](https://hrshd1eux.github.io/anything/privacy.html)** · **[Terms](https://hrshd1eux.github.io/anything/terms.html)** · **[Contributing](CONTRIBUTING.md)** · **[GPLv3 License](LICENSE)** · **Contact: [hrshd1eux@proton.me](mailto:hrshd1eux@proton.me)**
