@@ -145,7 +145,7 @@ jobs:
   package-linux:
     name: Package Linux (Setup + Portable)
     needs: version-bump
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - uses: actions/checkout@v4

@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use crate::arena::StringArena;
 use crate::index::{FolderDeltaBatch, FolderDeltaLog, SearchIndex, VolumeInfo};
 
-const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX05";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX06";
 
 #[derive(Archive, Serialize, Deserialize)]
 struct IndexSnapshot {
@@ -22,7 +22,7 @@ struct IndexSnapshot {
     first_child: Vec<u32>,
     next_sibling: Vec<u32>,
     sizes: Vec<u64>,
-    disk_sizes: Vec<u64>,
+    disk_override_pairs: Vec<(u32, u64)>,
     modified: Vec<i64>,
     flags: Vec<u8>,
     volume_ids: Vec<u16>,
@@ -52,6 +52,12 @@ pub fn save_snapshot(index: &SearchIndex, path: &Path) -> Result<()> {
         .map(|m| m.iter().map(|(&k, v)| (k, v.clone())).collect())
         .collect();
 
+    let disk_override_pairs = index
+        .disk_size_overrides
+        .iter()
+        .map(|(&k, &v)| (k, v))
+        .collect();
+
     let snapshot = IndexSnapshot {
         volumes: index.volumes.clone(),
         names: index.names.clone(),
@@ -61,7 +67,7 @@ pub fn save_snapshot(index: &SearchIndex, path: &Path) -> Result<()> {
         first_child: index.first_child.clone(),
         next_sibling: index.next_sibling.clone(),
         sizes: index.sizes.clone(),
-        disk_sizes: index.disk_sizes.clone(),
+        disk_override_pairs,
         modified: index.modified.clone(),
         flags: index.flags.clone(),
         volume_ids: index.volume_ids.clone(),
@@ -118,6 +124,9 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         .map(|pairs| pairs.into_iter().collect::<FxHashMap<u64, Vec<u32>>>())
         .collect();
 
+    let disk_size_overrides: FxHashMap<u32, u64> =
+        snapshot.disk_override_pairs.into_iter().collect();
+
     let mut idx = SearchIndex {
         volumes: snapshot.volumes,
         names: snapshot.names,
@@ -127,7 +136,7 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         first_child: snapshot.first_child,
         next_sibling: snapshot.next_sibling,
         sizes: snapshot.sizes,
-        disk_sizes: snapshot.disk_sizes,
+        disk_size_overrides,
         modified: snapshot.modified,
         flags: snapshot.flags,
         volume_ids: snapshot.volume_ids,

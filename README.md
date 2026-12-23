@@ -44,9 +44,9 @@ All timings below were directly measured on Windows 11 hardware (`A:`, `C:`, `F:
 | Area | Anything (Rust) | Classic C/Win32 NTFS Utilities | Practical Caveat |
 |---|---|---|---|
 | **Cold NTFS `$MFT` scan** | **Parallel `$MFT` chunk parsing** (`rayon` + 4 MB sequential reads; earlier single-thread baseline was 19.7 s for 6.0M objects) | ~5–12 s on equivalent drives | Multi-core USA fixup & UTF-16 decoding cut CPU bottleneck; remaining floor is physical NVMe/AHCI read throughput |
-| **Memory footprint (~6M items)** | **~517 MB at 6M NTFS objects** (`90.35 B/entry` measured on 50k items after `shrink_to_fit()` + unpadded name spans; ~20% down from pre-shrink slack) | ~250–350 MB RAM | Stores 64-bit logical + physical sizes, modified timestamps, and parent/sibling links for instant O(1) Disk Usage drill-down |
+| **Memory footprint (~6M items)** | **~471 MB at 6M NTFS objects** (`82.35 B/entry` measured on 50k items after `shrink_to_fit()` + sparse disk-size overrides) | ~250–350 MB RAM | Stores 64-bit logical + sparse physical sizes, modified timestamps, and parent/sibling links for instant O(1) Disk Usage drill-down |
 | **Incremental live updates** | Windows USN + `ReadDirectoryChangesW`; **macOS `FSEvents` + Linux `inotify` (`notify`)**; **`O(depth)` incremental Disk Usage deltas** | Windows USN Journal | Network SMB/NFS shares still require manual/periodic resyncs; OS kernel watches cover local filesystems cleanly |
-| **Built-in analysis tools** | Disk Usage (OS `Total/Used/Free` + folder tree), `BLAKE3` dupes (**All / Unlimited**), lock-free UTF-8/UTF-16 `content:`, `width:`/`height:`, Batch Rename + `Ctrl+Z` undo, `--http` LAN UI | Focuses primarily on indexed search | Replaces external disk-usage analyzers, batch renamers, and duplicate finders in one binary |
+| **Built-in analysis & TUI tools** | GUI + **`anything-cli --du` terminal TUI** (`ncdu` replacement), **perceptual `dHash` image similarity** + **`Fuzzy Name`** + `BLAKE3` dupes (**All / Unlimited**), lock-free UTF-8/UTF-16 `content:`, `width:`/`height:`, **ETP/FTP & HTTP servers**, **`.efu` File List viewer (`Ctrl+O`)**, Batch Rename + `Ctrl+Z` undo | Focuses primarily on indexed search | Replaces desktop search, GUI/terminal disk-usage analyzers (`ncdu`), and duplicate/perceptual image finders (`dupeGuru`) in one workspace |
 | **Packaging & SmartScreen** | Open-source **GNU GPLv3** builds + Inno Setup `.exe` / `.dmg` / `.pkg` / `.deb`, Scoop, Homebrew | Signed proprietary installers | Release binaries use a self-issued code signing cert until replaced with a commercial EV / Apple Developer ID cert |
 
 ---
@@ -62,13 +62,13 @@ All timings below were directly measured on Windows 11 hardware (`A:`, `C:`, `F:
   - Built-in categories (`All`, `Folders`, `Files`, `Documents`, `Images`, `Audio`, `Video`, `Archives`, `Code`)
   - Customizable extension/query pills (`Excel`, `Word`, `PDF`, `Corel`, `+ Custom`)
 - **Exclude Rules**: Pre-configured noise exclusions (`!*`, `~$*`, `*.tmp`, `*~1*`, `.git`, `.cargo`, `node_modules`, `target`) plus editable user rules.
-- **O(depth) Disk Usage Analyzer**: Shows OS-exact **Total Space**, **Used Space (%)**, **Free Space**, **Item counts**, and folder trees with incremental ancestor delta updates (no full-index rebuild on live file changes).
-- **Two-Stage Duplicate Finder**: Groups candidates by size or `(size, name)` in memory first (supports `200`, `500`, `1000`, or **All / Unlimited** groups), then optionally verifies byte identity with `BLAKE3` while skipping cloud placeholders.
-- **Built-in HTTP / JSON LAN Server**: Opt-in lightweight server (`anything-service --http 127.0.0.1:8088` or toggle inside **Options**) serving a clean web search UI and `/api/search` JSON endpoint (`0.348 ms` measured query latency over HTTP on 30,226 workspace files).
+- **O(depth) Disk Usage Analyzer (GUI + Terminal TUI)**: Shows OS-exact **Total Space**, **Used Space (%)**, **Free Space**, **Item counts**, and folder trees with incremental ancestor delta updates — plus **`anything-cli --du [PATH]`** (`ncdu` replacement) for headless/SSH terminals with vim/arrow drill-down, sort modes, and interactive delete.
+- **Multi-Mode Duplicate & Perceptual Image Finder**: Groups exact `(size, name)`, `Size Only`, **`Fuzzy Name`** (ignores copy tags/numbering), **perceptual 64-bit `dHash` `Similar Images`** (resized/recompressed `png`/`jpg`/`gif`/`bmp`/`webp`), or full **`BLAKE3`** byte-exact verification while skipping cloud placeholders (with `200`, `500`, `1000`, or **All / Unlimited** groups).
+- **Built-in HTTP/JSON & ETP/FTP Servers**: Opt-in local HTTP/JSON web search (`--http 127.0.0.1:8088`) and **ETP/FTP search server** (`--etp 127.0.0.1:2121`, toggled in **Options**) compatible with ETP/FTP search clients.
 - **Desktop UX (`anything`)**:
-  - Virtualized results table with multi-row selection (`Ctrl+Click` / `Shift+Click`)
+  - Virtualized results table with optional **`Ext` column** and multi-row selection (`Ctrl+Click` / `Shift+Click`)
+  - **Open `.efu` File Lists (`Ctrl+O`)** & client-side streaming **Export (`Ctrl+S`)** across all matches (CSV, EFU, TXT, M3U8, JSON)
   - **Batch Multi-Rename (`F2` on multi-selection)** with find/replace, regex, `{n}` numbering, case modes, and **Rename Undo (`Ctrl+Z`)**
-  - **Full Streaming Export (`Ctrl+S`)** across all matching results (CSV, EFU, TXT, M3U8, JSON)
   - Context actions including `Open Terminal Here`, native `CF_HDROP` copy/drag-out, `Copy Name`, and Recycle Bin delete
   - File-type badge icons (`pdf`, `xlsx`, `docx`, `cdr`, `psd`, `ai`, code, archives, media, executables), themes (`Light`, `Dark`, `Classic`), configurable global hotkey (`Alt+Space`), bookmarks (`Ctrl+D`), and Help (`F1`).
 

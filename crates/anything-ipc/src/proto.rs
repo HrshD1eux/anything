@@ -5,7 +5,7 @@ use anything_query::{
 };
 
 pub const PIPE_NAME: &str = r"\\.\pipe\anything";
-pub const IPC_PROTOCOL_VERSION: u32 = 4;
+pub const IPC_PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IpcSearchModes {
@@ -41,6 +41,8 @@ impl From<SearchModes> for IpcSearchModes {
 pub enum IpcDupeMode {
     SameSizeAndName,
     SameSizeOnly,
+    FuzzyName,
+    SimilarImages,
     ExactBlake3,
 }
 
@@ -55,6 +57,8 @@ impl From<IpcDupeMode> for DupeMode {
         match v {
             IpcDupeMode::SameSizeAndName => DupeMode::SameSizeAndName,
             IpcDupeMode::SameSizeOnly => DupeMode::SameSizeOnly,
+            IpcDupeMode::FuzzyName => DupeMode::FuzzyName,
+            IpcDupeMode::SimilarImages => DupeMode::SimilarImages,
             IpcDupeMode::ExactBlake3 => DupeMode::ExactBlake3,
         }
     }
@@ -135,15 +139,15 @@ pub enum IpcRequest {
         offset: usize,
         limit: usize,
     },
-    ExportQuery {
+    ExportChunk {
         query: String,
         sort_field: IpcSortField,
         sort_dir: IpcSortDir,
         fuzzy: bool,
         modes: IpcSearchModes,
         excludes: Vec<String>,
-        format: IpcExportFormat,
-        output_path: String,
+        offset: usize,
+        limit: usize,
     },
     DiskUsage {
         parent_entry_id: Option<u32>,
@@ -162,6 +166,11 @@ pub enum IpcRequest {
     },
     GetHttpConfig,
     SetHttpConfig {
+        enabled: bool,
+        bind_addr: String,
+    },
+    GetEtpConfig,
+    SetEtpConfig {
         enabled: bool,
         bind_addr: String,
     },
@@ -301,6 +310,11 @@ pub enum IpcResponse {
         output_path: String,
     },
     HttpConfig {
+        enabled: bool,
+        bind_addr: String,
+        running: bool,
+    },
+    EtpConfig {
         enabled: bool,
         bind_addr: String,
         running: bool,

@@ -1,10 +1,10 @@
+mod etp_server;
 mod http_server;
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
@@ -12,8 +12,8 @@ use parking_lot::{Mutex, RwLock};
 use anything_core::{load_snapshot, save_snapshot, SearchIndex};
 use anything_ipc::pipe::{serve_single_connection, PipeHandle};
 use anything_ipc::{
-    IpcDiskUsageEntry, IpcDuplicateGroup, IpcExportFormat, IpcRequest, IpcResponse, IpcRow,
-    IpcSearchModes, PipeServer,
+    IpcDiskUsageEntry, IpcDuplicateGroup, IpcRequest, IpcResponse, IpcRow, IpcSearchModes,
+    PipeServer,
 };
 #[cfg(windows)]
 use anything_fs::usn::spawn_usn_watcher;
@@ -25,8 +25,8 @@ use anything_fs::{
 };
 use anything_query::{
     collect_duplicate_size_candidates, compute_all_folder_totals, execute_query_ids_with_lock,
-    execute_query_ids_with_lock_cap, finalize_duplicates, materialize_rows, query_disk_usage,
-    CachedFolderTotals, CachedQueryIds, DupeMode, SortDir, SortField,
+    finalize_duplicates, materialize_rows, query_disk_usage, CachedFolderTotals, CachedQueryIds,
+    DupeMode, SortDir, SortField,
 };
 use tracing::{error, info, warn};
 #[cfg(windows)]
@@ -80,6 +80,9 @@ struct Args {
     /// Start built-in HTTP/JSON web search server on host:port (e.g. 127.0.0.1:8088).
     #[arg(long)]
     http: Option<String>,
+    /// Start built-in ETP/FTP search server on host:port (e.g. 127.0.0.1:2121).
+    #[arg(long)]
+    etp: Option<String>,
 }
 
 #[cfg(windows)]
@@ -112,7 +115,7 @@ fn main() -> Result<()> {
         }
         if args.console || args.walk.is_some() {
             let stop = Arc::new(AtomicBool::new(false));
-            run_daemon(args.walk, args.includes, args.snapshot, args.http, stop)
+            run_daemon(args.walk, args.includes, args.snapshot, args.http, args.etp, stop)
         } else {
             service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
                 anyhow::anyhow!(
@@ -128,7 +131,7 @@ fn main() -> Result<()> {
         }
         if args.console || args.walk.is_some() {
             let stop = Arc::new(AtomicBool::new(false));
-            run_daemon(args.walk, args.includes, args.snapshot, args.http, stop)
+            run_daemon(args.walk, args.includes, args.snapshot, args.http, args.etp, stop)
         } else {
             println!("Anything indexing daemon. Run with `--console` or `--walk <path>` (see `--help`).");
             Ok(())
@@ -211,7 +214,7 @@ fn run_service_mode() -> Result<()> {
         process_id: None,
     })?;
 
-    let res = run_daemon(None, Vec::new(), None, None, stop);
+    let res = run_daemon(None, Vec::new(), None, None, None, stop);
 
     let _ = status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
@@ -306,6 +309,12 @@ struct HttpServerState {
     handle: Option<http_server::HttpServerHandle>,
 }
 
+struct EtpServerState {
+    enabled: bool,
+    bind_addr: String,
+    handle: Option<etp_server::EtpServerHandle>,
+}
+
 struct IncludedWatch {
     path: String,
     norm_key: String,
@@ -323,6 +332,7 @@ struct DaemonState {
     query_cache: Mutex<Option<CachedQueryEntry>>,
     totals_cache: Mutex<Option<CachedFolderTotals>>,
     http_server: Mutex<HttpServerState>,
+    etp_server: Mutex<EtpServerState>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
     active_dupe_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -332,6 +342,7 @@ fn run_daemon(
     includes: Vec<PathBuf>,
     snapshot_override: Option<PathBuf>,
     http_bind: Option<String>,
+    etp_bind: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let snapshot_path = snapshot_override.unwrap_or_else(default_snapshot_path);
@@ -355,6 +366,22 @@ fn run_daemon(
         None
     };
 
+    let initial_etp_bind = etp_bind
+        .as_deref()
+        .unwrap_or("127.0.0.1:2121")
+        .to_string();
+    let initial_etp_handle = if let Some(ref addr) = etp_bind {
+        match etp_server::spawn_etp_server(Arc::clone(&index), addr.clone()) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                warn!(addr = %addr, error = %e, "failed to bind ETP server");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let state = Arc::new(DaemonState {
         index: Arc::clone(&index),
         indexing: Arc::clone(&indexing_flag),
@@ -367,6 +394,11 @@ fn run_daemon(
             enabled: initial_http_handle.is_some(),
             bind_addr: initial_bind,
             handle: initial_http_handle,
+        }),
+        etp_server: Mutex::new(EtpServerState {
+            enabled: initial_etp_handle.is_some(),
+            bind_addr: initial_etp_bind,
+            handle: initial_etp_handle,
         }),
         active_cancel: Mutex::new(None),
         active_dupe_cancel: Mutex::new(None),
@@ -431,9 +463,12 @@ fn run_daemon(
         indexing_flag.store(false, Ordering::SeqCst);
         stop.store(true, Ordering::SeqCst);
         if let Some(h) = state.http_server.lock().handle.take() {
-        h.stop_and_join();
-    }
-    let _ = acceptor_handle.join();
+            h.stop_and_join();
+        }
+        if let Some(h) = state.etp_server.lock().handle.take() {
+            h.stop_and_join();
+        }
+        let _ = acceptor_handle.join();
         anyhow::bail!(
             "anything-service requires Administrator privileges for raw NTFS MFT/USN access (or pass --walk <dir> for unprivileged indexing)"
         );
@@ -568,6 +603,9 @@ fn run_daemon(
         }
     }
     if let Some(h) = state.http_server.lock().handle.take() {
+        h.stop_and_join();
+    }
+    if let Some(h) = state.etp_server.lock().handle.take() {
         h.stop_and_join();
     }
     let _ = acceptor_handle.join();
@@ -759,113 +797,39 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
             excludes,
             offset,
             limit,
-        } => {
-            let sf: SortField = sort_field.into();
-            let sd: SortDir = sort_dir.into();
-            let clamped_limit = limit.min(2000);
-
-            let rev_before = state.index.read().revision;
-            let key = CacheKey {
-                query: query.clone(),
-                sort_field: sf,
-                sort_dir: sd,
-                fuzzy,
-                modes,
-                excludes: excludes.clone(),
-                revision: rev_before,
-            };
-
-            let cached_hit = {
-                let guard = state.query_cache.lock();
-                guard
-                    .as_ref()
-                    .filter(|entry| entry.key == key)
-                    .map(|entry| Arc::clone(&entry.data))
-            };
-
-            let cached = if let Some(hit) = cached_hit {
-                hit
-            } else {
-                let my_cancel = Arc::new(AtomicBool::new(false));
-                {
-                    let mut active = state.active_cancel.lock();
-                    if let Some(prev) = active.replace(Arc::clone(&my_cancel)) {
-                        prev.store(true, Ordering::Relaxed);
-                    }
-                }
-
-                let Some(fresh) = execute_query_ids_with_lock(
-                    &state.index,
-                    &query,
-                    sf,
-                    sd,
-                    fuzzy,
-                    modes.into(),
-                    &excludes,
-                    Some(&my_cancel),
-                ) else {
-                    let live_cnt = state.index.read().live_count;
-                    return IpcResponse::QueryResult {
-                        total_indexed: live_cnt,
-                        total_hits: 0,
-                        elapsed_us: 0,
-                        rows: Vec::new(),
-                        indexing: is_indexing,
-                    };
-                };
-
-                let arc_fresh = Arc::new(fresh);
-                *state.query_cache.lock() = Some(CachedQueryEntry {
-                    key,
-                    data: Arc::clone(&arc_fresh),
-                });
-                arc_fresh
-            };
-
-            let idx = state.index.read();
-            let rows = materialize_rows(&idx, &cached, offset, clamped_limit);
-            IpcResponse::QueryResult {
-                total_indexed: cached.total_indexed,
-                total_hits: cached.total_hits,
-                elapsed_us: cached.elapsed_us,
-                rows: rows.into_iter().map(IpcRow::from).collect(),
-                indexing: is_indexing,
-            }
-        }
-        IpcRequest::ExportQuery {
+        } => handle_cached_query(
+            state,
+            is_indexing,
             query,
             sort_field,
             sort_dir,
             fuzzy,
             modes,
             excludes,
-            format,
-            output_path,
-        } => {
-            let t0 = Instant::now();
-            let Some(all) = execute_query_ids_with_lock_cap(
-                &state.index,
-                &query,
-                sort_field.into(),
-                sort_dir.into(),
-                fuzzy,
-                modes.into(),
-                &excludes,
-                usize::MAX,
-                None,
-            ) else {
-                return IpcResponse::Error("Export cancelled".into());
-            };
-            let idx = state.index.read();
-            match write_streaming_export(&idx, &all.matched_ids, format, &output_path) {
-                Ok(exported_count) => IpcResponse::Exported {
-                    exported_count,
-                    elapsed_us: t0.elapsed().as_micros() as u64,
-                    output_path,
-                },
-                Err(e) => IpcResponse::Error(format!("Export failed: {e}")),
-            }
-        }
+            offset,
+            limit.min(2000),
+        ),
+        IpcRequest::ExportChunk {
+            query,
+            sort_field,
+            sort_dir,
+            fuzzy,
+            modes,
+            excludes,
+            offset,
+            limit,
+        } => handle_cached_query(
+            state,
+            is_indexing,
+            query,
+            sort_field,
+            sort_dir,
+            fuzzy,
+            modes,
+            excludes,
+            offset,
+            limit.min(25_000),
+        ),
         IpcRequest::GetHttpConfig => {
             let guard = state.http_server.lock();
             IpcResponse::HttpConfig {
@@ -902,6 +866,47 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
                 }
             }
             IpcResponse::HttpConfig {
+                enabled: guard.enabled,
+                bind_addr: guard.bind_addr.clone(),
+                running: guard.handle.is_some(),
+            }
+        }
+        IpcRequest::GetEtpConfig => {
+            let guard = state.etp_server.lock();
+            IpcResponse::EtpConfig {
+                enabled: guard.enabled,
+                bind_addr: guard.bind_addr.clone(),
+                running: guard.handle.is_some(),
+            }
+        }
+        IpcRequest::SetEtpConfig { enabled, bind_addr } => {
+            let mut guard = state.etp_server.lock();
+            if let Some(old) = guard.handle.take() {
+                old.stop_and_join();
+            }
+            let addr = if bind_addr.trim().is_empty() {
+                "127.0.0.1:2121".to_string()
+            } else {
+                bind_addr.trim().to_string()
+            };
+            if enabled && !etp_server::is_loopback_bind(&addr) {
+                guard.enabled = false;
+                return IpcResponse::Error(
+                    "UI toggles only allow loopback ETP binds (127.0.0.1:2121 / localhost:2121). Use CLI --etp for custom addresses.".into(),
+                );
+            }
+            guard.bind_addr = addr.clone();
+            guard.enabled = enabled;
+            if enabled {
+                match etp_server::spawn_etp_server(Arc::clone(&state.index), addr) {
+                    Ok(h) => guard.handle = Some(h),
+                    Err(e) => {
+                        guard.enabled = false;
+                        return IpcResponse::Error(format!("Failed to bind ETP server: {e}"));
+                    }
+                }
+            }
+            IpcResponse::EtpConfig {
                 enabled: guard.enabled,
                 bind_addr: guard.bind_addr.clone(),
                 running: guard.handle.is_some(),
@@ -957,7 +962,7 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
             let max_g = max_groups;
             let scan_cap = if max_g == 0 {
                 0
-            } else if matches!(dmode, DupeMode::ExactBlake3) {
+            } else if matches!(dmode, DupeMode::ExactBlake3 | DupeMode::SimilarImages) {
                 max_g.saturating_mul(2)
             } else {
                 max_g
@@ -996,104 +1001,86 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
     }
 }
 
-fn write_streaming_export(
-    index: &SearchIndex,
-    ids: &[u32],
-    format: IpcExportFormat,
-    output_path: &str,
-) -> std::io::Result<usize> {
-    let file = std::fs::File::create(output_path)?;
-    let mut w = std::io::BufWriter::with_capacity(256 * 1024, file);
-    match format {
-        IpcExportFormat::Csv => {
-            writeln!(w, "Name,Path,Size,ModifiedUnix,Type")?;
-            for &id in ids {
-                let name = index.name(id);
-                let parent = index.parent_path(id);
-                let is_dir = index.is_dir(id);
-                let sz = index.sizes[id as usize];
-                let dm = index.modified[id as usize];
-                writeln!(
-                    w,
-                    "{},{},{},{},{}",
-                    csv_escape(name),
-                    csv_escape(&parent),
-                    sz,
-                    dm,
-                    if is_dir { "Folder" } else { "File" }
-                )?;
-            }
-        }
-        IpcExportFormat::Efu => {
-            writeln!(w, "Filename,Size,Date Modified,Date Created,Attributes")?;
-            for &id in ids {
-                let full = index.full_path(id);
-                let full_s = full.to_string_lossy();
-                let is_dir = index.is_dir(id);
-                let sz = if is_dir { 0 } else { index.sizes[id as usize] };
-                let ft = (index.modified[id as usize] + 11_644_473_600) * 10_000_000;
-                let attrs = if is_dir { 16 } else { 32 };
-                writeln!(w, "{},{},{},{},{}", csv_escape(&full_s), sz, ft, ft, attrs)?;
-            }
-        }
-        IpcExportFormat::Txt => {
-            for &id in ids {
-                writeln!(w, "{}", index.full_path(id).to_string_lossy())?;
-            }
-        }
-        IpcExportFormat::M3u8 => {
-            writeln!(w, "#EXTM3U")?;
-            for &id in ids {
-                if !index.is_dir(id) {
-                    writeln!(w, "{}", index.full_path(id).to_string_lossy())?;
-                }
-            }
-        }
-        IpcExportFormat::Json => {
-            writeln!(w, "[")?;
-            for (i, &id) in ids.iter().enumerate() {
-                let comma = if i + 1 < ids.len() { "," } else { "" };
-                let full = index.full_path(id);
-                let full_s = full.to_string_lossy();
-                writeln!(
-                    w,
-                    "  {{\"path\":{},\"size\":{},\"modified\":{},\"is_dir\":{}}}{}",
-                    json_escape(&full_s),
-                    index.sizes[id as usize],
-                    index.modified[id as usize],
-                    index.is_dir(id),
-                    comma
-                )?;
-            }
-            writeln!(w, "]")?;
-        }
-    }
-    w.flush()?;
-    Ok(ids.len())
-}
+#[allow(clippy::too_many_arguments)]
+fn handle_cached_query(
+    state: &Arc<DaemonState>,
+    is_indexing: bool,
+    query: String,
+    sort_field: anything_ipc::IpcSortField,
+    sort_dir: anything_ipc::IpcSortDir,
+    fuzzy: bool,
+    modes: IpcSearchModes,
+    excludes: Vec<String>,
+    offset: usize,
+    clamped_limit: usize,
+) -> IpcResponse {
+    let sf: SortField = sort_field.into();
+    let sd: SortDir = sort_dir.into();
+    let rev_before = state.index.read().revision;
+    let key = CacheKey {
+        query: query.clone(),
+        sort_field: sf,
+        sort_dir: sd,
+        fuzzy,
+        modes,
+        excludes: excludes.clone(),
+        revision: rev_before,
+    };
 
-fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let cached_hit = {
+        let guard = state.query_cache.lock();
+        guard
+            .as_ref()
+            .filter(|entry| entry.key == key)
+            .map(|entry| Arc::clone(&entry.data))
+    };
+
+    let cached = if let Some(hit) = cached_hit {
+        hit
     } else {
-        s.to_string()
-    }
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 4);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+        let my_cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut active = state.active_cancel.lock();
+            if let Some(prev) = active.replace(Arc::clone(&my_cancel)) {
+                prev.store(true, Ordering::Relaxed);
+            }
         }
+
+        let Some(fresh) = execute_query_ids_with_lock(
+            &state.index,
+            &query,
+            sf,
+            sd,
+            fuzzy,
+            modes.into(),
+            &excludes,
+            Some(&my_cancel),
+        ) else {
+            let live_cnt = state.index.read().live_count;
+            return IpcResponse::QueryResult {
+                total_indexed: live_cnt,
+                total_hits: 0,
+                elapsed_us: 0,
+                rows: Vec::new(),
+                indexing: is_indexing,
+            };
+        };
+
+        let arc_fresh = Arc::new(fresh);
+        *state.query_cache.lock() = Some(CachedQueryEntry {
+            key,
+            data: Arc::clone(&arc_fresh),
+        });
+        arc_fresh
+    };
+
+    let idx = state.index.read();
+    let rows = materialize_rows(&idx, &cached, offset, clamped_limit);
+    IpcResponse::QueryResult {
+        total_indexed: cached.total_indexed,
+        total_hits: cached.total_hits,
+        elapsed_us: cached.elapsed_us,
+        rows: rows.into_iter().map(IpcRow::from).collect(),
+        indexing: is_indexing,
     }
-    out.push('"');
-    out
 }

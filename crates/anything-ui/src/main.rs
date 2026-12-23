@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
+mod efu;
 mod icons;
 mod preview;
 mod shell;
@@ -144,6 +145,13 @@ enum WorkerReq {
         enabled: bool,
         bind_addr: String,
     },
+    GetEtpConfig,
+    SetEtpConfig {
+        enabled: bool,
+        bind_addr: String,
+    },
+    OpenFileList(String),
+    CloseFileList,
 }
 
 enum WorkerResp {
@@ -193,6 +201,17 @@ enum WorkerResp {
         enabled: bool,
         bind_addr: String,
         running: bool,
+        error: Option<String>,
+    },
+    EtpConfig {
+        enabled: bool,
+        bind_addr: String,
+        running: bool,
+        error: Option<String>,
+    },
+    FileListStatus {
+        path: Option<String>,
+        entries: usize,
         error: Option<String>,
     },
 }
@@ -349,6 +368,7 @@ struct SearchApp {
     show_options_dialog: bool,
     show_help_dialog: bool,
     show_export_dialog: bool,
+    show_efu_dialog: bool,
 
     new_exclude_draft: String,
     new_bookmark_name: String,
@@ -360,9 +380,14 @@ struct SearchApp {
     export_path_draft: String,
     export_format: ExportFormat,
     export_loading: bool,
+    efu_path_draft: String,
+    active_efu_path: Option<String>,
     http_enabled: bool,
     http_bind_addr: String,
     http_running: bool,
+    etp_enabled: bool,
+    etp_bind_addr: String,
+    etp_running: bool,
     daemon_status: Option<DaemonStatusInfo>,
 
     rename_target: Option<(String, String)>,
@@ -496,6 +521,7 @@ impl SearchApp {
             show_options_dialog: false,
             show_help_dialog: false,
             show_export_dialog: false,
+            show_efu_dialog: false,
             new_exclude_draft: String::new(),
             new_bookmark_name: String::new(),
             new_filter_name: String::new(),
@@ -506,9 +532,14 @@ impl SearchApp {
             export_path_draft: default_export,
             export_format: ExportFormat::Csv,
             export_loading: false,
+            efu_path_draft: String::new(),
+            active_efu_path: None,
             http_enabled: false,
             http_bind_addr: "127.0.0.1:8088".into(),
             http_running: false,
+            etp_enabled: false,
+            etp_bind_addr: "127.0.0.1:2121".into(),
+            etp_running: false,
             daemon_status: None,
             rename_target: None,
             rename_needs_focus: false,
@@ -744,6 +775,28 @@ impl SearchApp {
         let _ = self.req_tx.send(WorkerReq::SetHttpConfig { enabled, bind_addr });
     }
 
+    fn dispatch_get_etp_config(&mut self) {
+        if self.is_standalone_walk {
+            return;
+        }
+        let _ = self.req_tx.send(WorkerReq::GetEtpConfig);
+    }
+
+    fn dispatch_set_etp_config(&mut self, enabled: bool, bind_addr: String) {
+        if self.is_standalone_walk {
+            return;
+        }
+        let _ = self.req_tx.send(WorkerReq::SetEtpConfig { enabled, bind_addr });
+    }
+
+    fn dispatch_open_efu(&mut self, path: String) {
+        let _ = self.req_tx.send(WorkerReq::OpenFileList(path));
+    }
+
+    fn dispatch_close_efu(&mut self) {
+        let _ = self.req_tx.send(WorkerReq::CloseFileList);
+    }
+
     fn open_rename_for_selection(&mut self) {
         let items = self.selected_items_with_names();
         if items.len() > 1 {
@@ -964,6 +1017,40 @@ impl SearchApp {
                         self.http_running = running;
                     }
                 }
+                WorkerResp::EtpConfig {
+                    enabled,
+                    bind_addr,
+                    running,
+                    error,
+                } => {
+                    if let Some(e) = error {
+                        self.set_toast(format!("ETP server error: {e}"));
+                    } else {
+                        self.etp_enabled = enabled;
+                        self.etp_bind_addr = bind_addr;
+                        self.etp_running = running;
+                    }
+                }
+                WorkerResp::FileListStatus {
+                    path,
+                    entries,
+                    error,
+                } => {
+                    if let Some(e) = error {
+                        self.set_toast(format!("File list error: {e}"));
+                    } else if let Some(p) = path {
+                        self.active_efu_path = Some(p.clone());
+                        self.show_efu_dialog = false;
+                        self.set_toast(format!("Opened file list ({} entries)", format_thousands(entries)));
+                        self.select_single_row(Some(0));
+                        self.dispatch_fetch(0);
+                    } else {
+                        self.active_efu_path = None;
+                        self.set_toast("Closed file list; resumed live index");
+                        self.select_single_row(Some(0));
+                        self.dispatch_fetch(0);
+                    }
+                }
             }
         }
     }
@@ -1115,7 +1202,11 @@ impl SearchApp {
             if self.show_options_dialog {
                 self.dispatch_get_includes();
                 self.dispatch_get_http_config();
+                self.dispatch_get_etp_config();
             }
+        }
+        if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::O)) && self.view == AppView::Search {
+            self.show_efu_dialog = !self.show_efu_dialog;
         }
         if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::S)) && self.view == AppView::Search {
             self.show_export_dialog = true;
@@ -1172,6 +1263,7 @@ impl SearchApp {
                 || self.show_options_dialog
                 || self.show_help_dialog
                 || self.show_export_dialog
+                || self.show_efu_dialog
             {
                 self.rename_target = None;
                 self.batch_rename = None;
@@ -1183,6 +1275,7 @@ impl SearchApp {
                 self.show_options_dialog = false;
                 self.show_help_dialog = false;
                 self.show_export_dialog = false;
+                self.show_efu_dialog = false;
             } else if !self.query.is_empty() || self.has_active_narrowing() {
                 self.query.clear();
                 self.type_filter = TypeFilter::All;
@@ -1206,6 +1299,7 @@ impl SearchApp {
             || self.show_options_dialog
             || self.show_help_dialog
             || self.show_export_dialog
+            || self.show_efu_dialog
         {
             return;
         }
@@ -1491,13 +1585,14 @@ impl SearchApp {
             let opts_btn = toggle_pill("Options", self.show_options_dialog, p);
             if ui
                 .add(opts_btn)
-                .on_hover_text("Theme, Hotkey, HTTP Server, Include folders (Ctrl+P)")
+                .on_hover_text("Theme, Hotkey, HTTP/ETP Servers, Columns & Includes (Ctrl+P)")
                 .clicked()
             {
                 self.show_options_dialog = !self.show_options_dialog;
                 if self.show_options_dialog {
                     self.dispatch_get_includes();
                     self.dispatch_get_http_config();
+                    self.dispatch_get_etp_config();
                 }
             }
         });
@@ -1625,10 +1720,21 @@ impl SearchApp {
                         .corner_radius(CornerRadius::same(6));
                         if ui
                             .add(exp_btn)
-                            .on_hover_text("Export results to CSV, EFU, or TXT (Ctrl+S)")
+                            .on_hover_text("Export results to CSV, EFU, TXT, M3U8, or JSON (Ctrl+S)")
                             .clicked()
                         {
                             self.show_export_dialog = true;
+                        }
+                        if ui
+                            .add(toggle_pill("EFU", self.active_efu_path.is_some(), p))
+                            .on_hover_text("Open Everything .efu File List (Ctrl+O)")
+                            .clicked()
+                        {
+                            if self.active_efu_path.is_some() {
+                                self.dispatch_close_efu();
+                            } else {
+                                self.show_efu_dialog = true;
+                            }
                         }
                     }
 
@@ -1820,7 +1926,8 @@ impl SearchApp {
                         };
                         ui.label(
                             egui::RichText::new(format!(
-                                "{hk_status}  |  F1 Help  |  Ctrl+P Options  |  Ctrl+S Export  |  Ctrl+C Copy"
+                                "{}{hk_status}  |  F1 Help  |  Ctrl+O EFU  |  Ctrl+P Options  |  Ctrl+S Export",
+                                if self.active_efu_path.is_some() { "[EFU]  |  " } else { "" }
                             ))
                             .size(11.0)
                             .color(if self.tray_host.is_hotkey_registered() {
@@ -2131,10 +2238,12 @@ impl SearchApp {
             });
             return;
         }
+        let show_ext = self.config.show_ext_col;
         let avail_w = ui.available_width();
+        let ext_w = if show_ext { 64.0 } else { 0.0 };
         let size_w = 92.0;
         let mod_w = 138.0;
-        let rem = (avail_w - size_w - mod_w - 28.0).max(220.0);
+        let rem = (avail_w - ext_w - size_w - mod_w - 28.0).max(220.0);
         let name_w = (rem * 0.38).max(140.0);
         let path_w = (rem - name_w).max(140.0);
 
@@ -2151,7 +2260,11 @@ impl SearchApp {
             .resizable(true)
             .sense(egui::Sense::click_and_drag())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(name_w).at_least(120.0).clip(true))
+            .column(Column::initial(name_w).at_least(120.0).clip(true));
+        if show_ext {
+            table = table.column(Column::initial(ext_w).at_least(48.0).clip(true));
+        }
+        table = table
             .column(Column::initial(path_w).at_least(120.0).clip(true))
             .column(Column::initial(size_w).at_least(75.0).clip(true))
             .column(Column::initial(mod_w).at_least(115.0).clip(true));
@@ -2166,13 +2279,17 @@ impl SearchApp {
 
         table
             .header(28.0, |mut header| {
-                let cols = [
-                    ("Name", IpcSortField::Name, false),
-                    ("Path", IpcSortField::Path, false),
-                    ("Size", IpcSortField::Size, true),
-                    ("Date Modified", IpcSortField::Modified, true),
+                let mut cols: Vec<(&str, Option<IpcSortField>, bool)> = vec![
+                    ("Name", Some(IpcSortField::Name), false),
                 ];
-                for (label, field, right_align) in cols {
+                if show_ext {
+                    cols.push(("Ext", None, false));
+                }
+                cols.push(("Path", Some(IpcSortField::Path), false));
+                cols.push(("Size", Some(IpcSortField::Size), true));
+                cols.push(("Date Modified", Some(IpcSortField::Modified), true));
+
+                for (label, field_opt, right_align) in cols {
                     header.col(|ui| {
                         let rect = ui.max_rect();
                         ui.painter().rect_filled(rect, CornerRadius::ZERO, p.bg_header);
@@ -2187,7 +2304,7 @@ impl SearchApp {
                         };
                         ui.with_layout(layout, |ui| {
                             ui.add_space(8.0);
-                            let is_active = self.sort_field == field;
+                            let is_active = field_opt.is_some_and(|f| self.sort_field == f);
                             let btn = ui.add(
                                 egui::Button::new(
                                     egui::RichText::new(label)
@@ -2208,8 +2325,10 @@ impl SearchApp {
                                     p.text_muted,
                                 );
                             }
-                            if btn.clicked() {
-                                self.toggle_sort(field);
+                            if let Some(field) = field_opt {
+                                if btn.clicked() {
+                                    self.toggle_sort(field);
+                                }
                             }
                         });
                     });
@@ -2227,6 +2346,9 @@ impl SearchApp {
                         row_ui.col(|ui| {
                             ui.label(egui::RichText::new("Loading...").color(p.text_muted));
                         });
+                        if show_ext {
+                            row_ui.col(|_| {});
+                        }
                         row_ui.col(|_| {});
                         row_ui.col(|_| {});
                         row_ui.col(|_| {});
@@ -2266,6 +2388,29 @@ impl SearchApp {
                                 .sense(egui::Sense::hover()),
                         );
                     });
+
+                    if show_ext {
+                        let ext_str = if r.is_dir {
+                            ""
+                        } else {
+                            match r.name.rfind('.') {
+                                Some(dot) if dot > 0 && dot + 1 < r.name.len() => &r.name[dot + 1..],
+                                _ => "",
+                            }
+                        };
+                        row_ui.col(|ui| {
+                            ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(ext_str)
+                                        .size(11.5)
+                                        .color(p.text_muted),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::hover()),
+                            );
+                        });
+                    }
 
                     row_ui.col(|ui| {
                         ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
@@ -2851,9 +2996,11 @@ impl SearchApp {
 
                     ui.separator();
                     for (mode, label) in [
-                        (IpcDupeMode::SameSizeAndName, "Size + Name (Instant)"),
-                        (IpcDupeMode::SameSizeOnly, "Size Only (Instant)"),
-                        (IpcDupeMode::ExactBlake3, "BLAKE3 Exact (Disk)"),
+                        (IpcDupeMode::SameSizeAndName, "Size + Name"),
+                        (IpcDupeMode::SameSizeOnly, "Size Only"),
+                        (IpcDupeMode::FuzzyName, "Fuzzy Name"),
+                        (IpcDupeMode::SimilarImages, "Similar Images"),
+                        (IpcDupeMode::ExactBlake3, "BLAKE3 Exact"),
                     ] {
                         let active = self.duplicates.mode == mode;
                         if ui.add(toggle_pill(label, active, p)).clicked() {
@@ -2877,7 +3024,10 @@ impl SearchApp {
                             ui.selectable_value(&mut self.duplicates.max_groups, 0, "All (Unlimited)");
                         });
 
-                    if matches!(self.duplicates.mode, IpcDupeMode::ExactBlake3) {
+                    if matches!(
+                        self.duplicates.mode,
+                        IpcDupeMode::ExactBlake3 | IpcDupeMode::SimilarImages
+                    ) {
                         let cap_lbl = if self.duplicates.max_hash_mb == 0 {
                             "Cap: All sizes".to_string()
                         } else {
@@ -2948,8 +3098,13 @@ impl SearchApp {
                                     .color(p.text_primary),
                                 );
                                 if let Some(h) = &g.hash_hex {
+                                    let lbl = if h.contains(':') || h == "fuzzy-name" {
+                                        h.clone()
+                                    } else {
+                                        format!("blake3:{h}")
+                                    };
                                     ui.label(
-                                        egui::RichText::new(format!("blake3:{h}"))
+                                        egui::RichText::new(lbl)
                                             .monospace()
                                             .size(11.5)
                                             .color(p.text_muted),
@@ -3630,10 +3785,41 @@ impl SearchApp {
                                     .color(dot_col),
                             );
                         });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.etp_enabled, "Enable ETP/FTP Server");
+                            ui.label("Bind:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.etp_bind_addr)
+                                    .desired_width(145.0),
+                            );
+                            if ui.button("Apply").clicked() {
+                                let en = self.etp_enabled;
+                                let addr = self.etp_bind_addr.clone();
+                                self.dispatch_set_etp_config(en, addr);
+                            }
+                            let dot_col = if self.etp_running {
+                                p.status_ok
+                            } else {
+                                p.text_muted
+                            };
+                            ui.label(
+                                egui::RichText::new(if self.etp_running { "Running" } else { "Off" })
+                                    .size(11.5)
+                                    .color(dot_col),
+                            );
+                        });
                     }
 
                     ui.add_space(8.0);
                     ui.separator();
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(&mut self.config.show_ext_col, "Show Extension column (Ext)")
+                        .changed()
+                    {
+                        save_cfg = true;
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Manage Excludes...").clicked() {
@@ -3719,6 +3905,48 @@ impl SearchApp {
             }
         }
 
+        if self.show_efu_dialog {
+            let mut open = self.show_efu_dialog;
+            let mut do_open = false;
+            egui::Window::new("Open File List (.efu)")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .fixed_size(Vec2::new(490.0, 145.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new("Load an exported .efu snapshot cleanly into memory without touching live disk:")
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.efu_path_draft)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(r"Path to .efu file (e.g. C:\Users\...\anything-export.efu)"),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open File List").clicked() && !self.efu_path_draft.trim().is_empty() {
+                            do_open = true;
+                        }
+                        if self.active_efu_path.is_some() && ui.button("Close Active File List").clicked() {
+                            self.dispatch_close_efu();
+                            self.show_efu_dialog = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_efu_dialog = false;
+                        }
+                    });
+                });
+            if do_open {
+                let p = self.efu_path_draft.trim().to_string();
+                self.dispatch_open_efu(p);
+            } else if !open {
+                self.show_efu_dialog = false;
+            }
+        }
+
         if self.show_help_dialog {
             let mut open = self.show_help_dialog;
             egui::Window::new("Help: Keyboard Shortcuts & Query Syntax")
@@ -3748,7 +3976,7 @@ impl SearchApp {
                                     ("Ctrl+B", "Toggle Whole Word match"),
                                     ("Ctrl+D / Ctrl+Shift+B", "Add bookmark / Organize bookmarks"),
                                     ("Ctrl+Shift+F", "Organize custom filter pills"),
-                                    ("Ctrl+S", "Export ALL matches (CSV / EFU / TXT / M3U8 / JSON)"),
+                                    ("Ctrl+S / Ctrl+O", "Export ALL matches / Open .efu File List"),
                                     ("Alt+P", "Toggle Details & Preview pane"),
                                     ("Ctrl+P", "Open Options (Theme, Hotkey, Include folders)"),
                                     ("F5 / Esc / F1", "Refresh / Clear filters or close / Toggle this Help"),
@@ -4083,10 +4311,13 @@ fn worker_loop(
     ctx: egui::Context,
     local_index: Option<Arc<SearchIndex>>,
 ) {
+    let mut file_list_index: Option<Arc<SearchIndex>> = None;
     while let Ok(mut req) = rx.recv() {
         while let Ok(newer) = rx.try_recv() {
             req = newer;
         }
+
+        let active_local = file_list_index.as_ref().or(local_index.as_ref());
 
         let resp = match req {
             WorkerReq::Search {
@@ -4100,7 +4331,7 @@ fn worker_loop(
                 offset,
                 limit,
             } => {
-                if let Some(idx) = &local_index {
+                if let Some(idx) = active_local {
                     let opts = QueryOptions {
                         sort_field: sort_field.into(),
                         sort_dir: sort_dir.into(),
@@ -4208,7 +4439,7 @@ fn worker_loop(
                 }
             }
             WorkerReq::DiskUsage { parent_entry_id } => {
-                if let Some(idx) = &local_index {
+                if let Some(idx) = active_local {
                     let totals = compute_all_folder_totals(idx);
                     let du = query_disk_usage(idx, &totals, parent_entry_id, 500);
                     WorkerResp::DiskUsage {
@@ -4278,7 +4509,7 @@ fn worker_loop(
                 max_groups,
                 max_hash_mb,
             } => {
-                if let Some(idx) = &local_index {
+                if let Some(idx) = active_local {
                     let out = find_duplicates(
                         idx,
                         &query,
@@ -4395,7 +4626,14 @@ fn worker_loop(
                 format,
                 output_path,
             } => {
-                if let Some(idx) = &local_index {
+                let fmt = match format {
+                    IpcExportFormat::Csv => ExportFormat::Csv,
+                    IpcExportFormat::Efu => ExportFormat::Efu,
+                    IpcExportFormat::Txt => ExportFormat::Txt,
+                    IpcExportFormat::M3u8 => ExportFormat::M3u8,
+                    IpcExportFormat::Json => ExportFormat::Json,
+                };
+                if let Some(idx) = active_local {
                     let out = execute_query(
                         idx,
                         &effective_query,
@@ -4411,13 +4649,6 @@ fn worker_loop(
                         None,
                     );
                     let rows: Vec<IpcRow> = out.rows.into_iter().map(IpcRow::from).collect();
-                    let fmt = match format {
-                        IpcExportFormat::Csv => ExportFormat::Csv,
-                        IpcExportFormat::Efu => ExportFormat::Efu,
-                        IpcExportFormat::Txt => ExportFormat::Txt,
-                        IpcExportFormat::M3u8 => ExportFormat::M3u8,
-                        IpcExportFormat::Json => ExportFormat::Json,
-                    };
                     match export_rows_to_path(&output_path, fmt, &rows) {
                         Ok(exported_count) => WorkerResp::Exported {
                             exported_count,
@@ -4433,44 +4664,70 @@ fn worker_loop(
                         },
                     }
                 } else {
-                    match connect_and_send(&IpcRequest::ExportQuery {
-                        query: effective_query,
-                        sort_field,
-                        sort_dir,
-                        fuzzy,
-                        modes,
-                        excludes,
-                        format,
-                        output_path: output_path.clone(),
-                    }) {
-                        Ok(IpcResponse::Exported {
-                            exported_count,
-                            elapsed_us,
-                            output_path,
-                        }) => WorkerResp::Exported {
-                            exported_count,
-                            elapsed_us,
-                            output_path,
-                            error: None,
-                        },
-                        Ok(IpcResponse::Error(e)) => WorkerResp::Exported {
+                    let t0 = Instant::now();
+                    let mut collected: Vec<IpcRow> = Vec::new();
+                    let mut offset = 0usize;
+                    let mut err_msg: Option<String> = None;
+                    const CHUNK: usize = 25_000;
+                    loop {
+                        match connect_and_send(&IpcRequest::ExportChunk {
+                            query: effective_query.clone(),
+                            sort_field,
+                            sort_dir,
+                            fuzzy,
+                            modes,
+                            excludes: excludes.clone(),
+                            offset,
+                            limit: CHUNK,
+                        }) {
+                            Ok(IpcResponse::QueryResult {
+                                total_hits,
+                                rows,
+                                ..
+                            }) => {
+                                let got = rows.len();
+                                collected.extend(rows);
+                                offset += got;
+                                if got < CHUNK || collected.len() >= total_hits {
+                                    break;
+                                }
+                            }
+                            Ok(IpcResponse::Error(e)) => {
+                                err_msg = Some(e);
+                                break;
+                            }
+                            Err(e) => {
+                                err_msg = Some(e.to_string());
+                                break;
+                            }
+                            _ => {
+                                err_msg = Some("unexpected response".into());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(e) = err_msg {
+                        WorkerResp::Exported {
                             exported_count: 0,
                             elapsed_us: 0,
                             output_path,
                             error: Some(e),
-                        },
-                        Err(e) => WorkerResp::Exported {
-                            exported_count: 0,
-                            elapsed_us: 0,
-                            output_path,
-                            error: Some(e.to_string()),
-                        },
-                        _ => WorkerResp::Exported {
-                            exported_count: 0,
-                            elapsed_us: 0,
-                            output_path,
-                            error: Some("unexpected response".into()),
-                        },
+                        }
+                    } else {
+                        match export_rows_to_path(&output_path, fmt, &collected) {
+                            Ok(exported_count) => WorkerResp::Exported {
+                                exported_count,
+                                elapsed_us: t0.elapsed().as_micros() as u64,
+                                output_path,
+                                error: None,
+                            },
+                            Err(e) => WorkerResp::Exported {
+                                exported_count: 0,
+                                elapsed_us: 0,
+                                output_path,
+                                error: Some(e),
+                            },
+                        }
                     }
                 }
             }
@@ -4534,6 +4791,92 @@ fn worker_loop(
                         running: false,
                         error: Some("unexpected response".into()),
                     },
+                }
+            }
+            WorkerReq::GetEtpConfig => match connect_and_send(&IpcRequest::GetEtpConfig) {
+                Ok(IpcResponse::EtpConfig {
+                    enabled,
+                    bind_addr,
+                    running,
+                }) => WorkerResp::EtpConfig {
+                    enabled,
+                    bind_addr,
+                    running,
+                    error: None,
+                },
+                Ok(IpcResponse::Error(e)) => WorkerResp::EtpConfig {
+                    enabled: false,
+                    bind_addr: String::new(),
+                    running: false,
+                    error: Some(e),
+                },
+                Err(e) => WorkerResp::EtpConfig {
+                    enabled: false,
+                    bind_addr: String::new(),
+                    running: false,
+                    error: Some(e.to_string()),
+                },
+                _ => WorkerResp::EtpConfig {
+                    enabled: false,
+                    bind_addr: String::new(),
+                    running: false,
+                    error: Some("unexpected response".into()),
+                },
+            },
+            WorkerReq::SetEtpConfig { enabled, bind_addr } => {
+                match connect_and_send(&IpcRequest::SetEtpConfig { enabled, bind_addr }) {
+                    Ok(IpcResponse::EtpConfig {
+                        enabled,
+                        bind_addr,
+                        running,
+                    }) => WorkerResp::EtpConfig {
+                        enabled,
+                        bind_addr,
+                        running,
+                        error: None,
+                    },
+                    Ok(IpcResponse::Error(e)) => WorkerResp::EtpConfig {
+                        enabled: false,
+                        bind_addr: String::new(),
+                        running: false,
+                        error: Some(e),
+                    },
+                    Err(e) => WorkerResp::EtpConfig {
+                        enabled: false,
+                        bind_addr: String::new(),
+                        running: false,
+                        error: Some(e.to_string()),
+                    },
+                    _ => WorkerResp::EtpConfig {
+                        enabled: false,
+                        bind_addr: String::new(),
+                        running: false,
+                        error: Some("unexpected response".into()),
+                    },
+                }
+            }
+            WorkerReq::OpenFileList(path) => match efu::load_efu_index(PathBuf::from(&path).as_path()) {
+                Ok(idx) => {
+                    let entries = idx.live_count;
+                    file_list_index = Some(Arc::new(idx));
+                    WorkerResp::FileListStatus {
+                        path: Some(path),
+                        entries,
+                        error: None,
+                    }
+                }
+                Err(e) => WorkerResp::FileListStatus {
+                    path: None,
+                    entries: 0,
+                    error: Some(e),
+                },
+            },
+            WorkerReq::CloseFileList => {
+                file_list_index = None;
+                WorkerResp::FileListStatus {
+                    path: None,
+                    entries: 0,
+                    error: None,
                 }
             }
         };

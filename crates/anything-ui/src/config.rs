@@ -114,6 +114,7 @@ pub struct AppConfig {
     pub hotkey: HotkeyChoice,
     pub always_on_top: bool,
     pub excludes_enabled: bool,
+    pub show_ext_col: bool,
     pub excludes: Vec<String>,
     pub custom_filters: Vec<CustomFilter>,
     pub bookmarks: Vec<Bookmark>,
@@ -126,6 +127,7 @@ impl Default for AppConfig {
             hotkey: HotkeyChoice::AltSpace,
             always_on_top: false,
             excludes_enabled: true,
+            show_ext_col: false,
             excludes: default_excludes(),
             custom_filters: default_custom_filters(),
             bookmarks: vec![
@@ -194,6 +196,7 @@ impl AppConfig {
             hotkey: HotkeyChoice::AltSpace,
             always_on_top: false,
             excludes_enabled: true,
+            show_ext_col: false,
             excludes: Vec::new(),
             custom_filters: Vec::new(),
             bookmarks: Vec::new(),
@@ -215,6 +218,7 @@ impl AppConfig {
                 "hotkey" => cfg.hotkey = HotkeyChoice::from_str_lossy(v),
                 "always_on_top" => cfg.always_on_top = v.trim() == "true",
                 "excludes_enabled" => cfg.excludes_enabled = v.trim() != "false",
+                "show_ext_col" => cfg.show_ext_col = v.trim() == "true",
                 "exclude" => {
                     saw_excludes = true;
                     let val = v.trim();
@@ -272,6 +276,7 @@ impl AppConfig {
         out.push_str(&format!("hotkey={}\n", self.hotkey.id_str()));
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
         out.push_str(&format!("excludes_enabled={}\n", self.excludes_enabled));
+        out.push_str(&format!("show_ext_col={}\n", self.show_ext_col));
         for e in &self.excludes {
             out.push_str(&format!("exclude={}\n", e.replace('\n', "")));
         }

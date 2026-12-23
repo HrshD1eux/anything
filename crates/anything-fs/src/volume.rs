@@ -523,9 +523,9 @@ fn scan_raw_mft_streaming(
                     }
                 }
                 if ext.is_cloud_placeholder {
-                    index.disk_sizes[idx] = 0;
+                    index.set_disk_size(*id, 0);
                 } else if let Some(asz) = ext.alloc_size {
-                    index.disk_sizes[idx] = asz;
+                    index.set_disk_size(*id, asz);
                 }
             }
             if index.modified[idx] == 0 && ext.modified_unix != 0 {
@@ -538,7 +538,7 @@ fn scan_raw_mft_streaming(
                 if let Some(&first_id) = existing_ids.first() {
                     (
                         index.sizes[first_id as usize],
-                        index.disk_sizes[first_id as usize],
+                        index.disk_size(first_id),
                         index.modified[first_id as usize],
                         index.is_dir(first_id),
                         false,
@@ -598,7 +598,7 @@ fn scan_raw_mft_streaming(
                     mtime,
                     flags,
                 );
-                index.disk_sizes[entry_id as usize] = disk_sz;
+                index.set_disk_size(entry_id, disk_sz);
                 pending_parents.push((entry_id, fname.parent_frn));
                 inserted += 1;
             }
@@ -684,7 +684,7 @@ fn process_parsed_record(
         };
         let entry_id =
             index.insert_entry(vol_id, Some(rec_idx), NO_PARENT, &fname.name, size, mtime, flags);
-        index.disk_sizes[entry_id as usize] = disk_sz;
+        index.set_disk_size(entry_id, disk_sz);
         pending_parents.push((entry_id, fname.parent_frn));
         *inserted += 1;
     }

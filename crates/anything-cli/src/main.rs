@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+mod tui_du;
+
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use anything_core::{format_size, format_unix_secs, SearchIndex};
@@ -67,10 +69,27 @@ struct Args {
     /// Print daemon status.
     #[arg(long)]
     status: bool,
+    /// Interactive terminal disk-usage explorer (ncdu replacement), optionally scoped to PATH.
+    #[arg(long, num_args = 0..=1, value_name = "PATH")]
+    du: Option<Option<PathBuf>>,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
+
+    if let Some(du_opt) = args.du {
+        let target = du_opt.or(args.walk.clone());
+        return tui_du::run_du_tui(target, args.walk.is_some());
+    }
+    if args
+        .query
+        .first()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ncdu"))
+    {
+        let target = args.query.get(1).map(PathBuf::from).or(args.walk.clone());
+        return tui_du::run_du_tui(target, args.walk.is_some());
+    }
+
     let query_str = args.query.join(" ");
 
     if args.status && args.walk.is_none() && args.scan.is_none() {

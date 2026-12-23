@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use image::imageops::FilterType;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use anything_core::arena::fnv1a_64_ci;
+use anything_core::arena::{fnv1a_64_ci, hash_ext_str};
 use anything_core::{
     query_volume_space_bytes, FolderDeltaBatch, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT,
 };
@@ -17,6 +18,8 @@ use crate::exec::{collect_matching_file_ids, is_cloud_placeholder};
 pub enum DupeMode {
     SameSizeAndName,
     SameSizeOnly,
+    FuzzyName,
+    SimilarImages,
     ExactBlake3,
 }
 
@@ -125,7 +128,7 @@ pub fn compute_all_folder_totals(index: &SearchIndex) -> CachedFolderTotals {
             continue;
         }
         let is_dir = flags & FLAG_DIR != 0;
-        let sz = if is_dir { 0 } else { index.disk_sizes[idx] };
+        let sz = if is_dir { 0 } else { index.disk_size(id) };
         total_bytes = total_bytes.saturating_add(sz);
 
         let mut cur = index.parents[idx];
@@ -168,7 +171,7 @@ pub fn compute_all_folder_totals(index: &SearchIndex) -> CachedFolderTotals {
                 let sz = live_ids
                     .iter()
                     .filter(|&&id| index.flags[id as usize] & FLAG_DIR == 0)
-                    .map(|&id| index.disk_sizes[id as usize])
+                    .map(|&id| index.disk_size(id))
                     .max()
                     .unwrap_or(0);
                 total_bytes = total_bytes.saturating_add(sz);
@@ -276,7 +279,7 @@ pub fn query_disk_usage(
                         let size = if is_dir {
                             totals.folder_sizes[cidx]
                         } else {
-                            index.disk_sizes[cidx]
+                            index.disk_size(cur)
                         };
                         let item_count = if is_dir { totals.item_counts[cidx] } else { 1 };
                         items.push(DiskUsageEntry {
@@ -345,11 +348,13 @@ pub struct DupeCandidate {
     pub name: String,
     pub parent_path: String,
     pub full_path: PathBuf,
+    pub size: u64,
     pub modified_unix: i64,
 }
 
-/// Stage 1 (in-memory only, zero SSD reads): finds same-size (and optional name-hash)
-/// duplicate candidate groups across the index.
+/// Stage 1 (in-memory only, zero SSD reads): finds candidate duplicate groups
+/// (exact size/name buckets, normalized fuzzy filename groups, or image candidates for dHash)
+/// across the index so all disk I/O runs after releasing the index read lock.
 pub fn collect_duplicate_size_candidates(
     index: &SearchIndex,
     query: &str,
@@ -368,6 +373,114 @@ pub fn collect_duplicate_size_candidates(
         for extras in map.values() {
             skip_hardlinks.extend(extras.iter().copied());
         }
+    }
+
+    if matches!(mode, DupeMode::SimilarImages) {
+        const MAX_IMAGE_CANDIDATES: usize = 25_000;
+        let img_exts = [
+            hash_ext_str("png"),
+            hash_ext_str("jpg"),
+            hash_ext_str("jpeg"),
+            hash_ext_str("gif"),
+            hash_ext_str("bmp"),
+            hash_ext_str("webp"),
+        ];
+        let mut img_ids: Vec<u32> = Vec::new();
+        for (step, id) in ids.into_iter().enumerate() {
+            if step & 4095 == 0 && cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                return (Vec::new(), t0.elapsed().as_micros() as u64);
+            }
+            if skip_hardlinks.contains(&id) {
+                continue;
+            }
+            let sz = index.sizes[id as usize];
+            if sz == 0 {
+                continue;
+            }
+            let eh = index.ext_hashes[id as usize];
+            if img_exts.contains(&eh) {
+                img_ids.push(id);
+                if img_ids.len() >= MAX_IMAGE_CANDIDATES {
+                    break;
+                }
+            }
+        }
+        let candidates: Vec<DupeCandidate> = img_ids
+            .into_iter()
+            .map(|id| DupeCandidate {
+                entry_id: id,
+                name: index.name(id).to_string(),
+                parent_path: index.parent_path(id),
+                full_path: index.full_path(id),
+                size: index.sizes[id as usize],
+                modified_unix: index.modified[id as usize],
+            })
+            .collect();
+        let groups = if candidates.len() >= 2 {
+            vec![(0, candidates)]
+        } else {
+            Vec::new()
+        };
+        return (groups, t0.elapsed().as_micros() as u64);
+    }
+
+    if matches!(mode, DupeMode::FuzzyName) {
+        let mut buckets: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
+        for (step, id) in ids.into_iter().enumerate() {
+            if step & 4095 == 0 && cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                return (Vec::new(), t0.elapsed().as_micros() as u64);
+            }
+            if skip_hardlinks.contains(&id) {
+                continue;
+            }
+            if let Some(stem_hash) = fuzzy_stem_signature(index.name(id)) {
+                buckets.entry(stem_hash).or_default().push(id);
+            }
+        }
+        let mut candidate_groups: Vec<(u64, Vec<u32>)> = buckets
+            .into_values()
+            .filter(|v| v.len() >= 2)
+            .map(|v| {
+                let mut total = 0u64;
+                let mut max_sz = 0u64;
+                for &id in &v {
+                    let s = index.sizes[id as usize];
+                    total = total.saturating_add(s);
+                    max_sz = max_sz.max(s);
+                }
+                let wasted = total.saturating_sub(max_sz);
+                (wasted, v)
+            })
+            .collect();
+        candidate_groups.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.len().cmp(&a.1.len())));
+        if max_groups > 0 {
+            candidate_groups.truncate(max_groups);
+        }
+        let materialized = candidate_groups
+            .into_iter()
+            .map(|(_, mut group_ids)| {
+                group_ids.sort_unstable_by(|a, b| {
+                    index.sizes[*b as usize].cmp(&index.sizes[*a as usize])
+                });
+                let max_sz = group_ids
+                    .first()
+                    .map(|&id| index.sizes[id as usize])
+                    .unwrap_or(0);
+                let items = group_ids
+                    .into_iter()
+                    .map(|id| DupeCandidate {
+                        entry_id: id,
+                        name: index.name(id).to_string(),
+                        parent_path: index.parent_path(id),
+                        full_path: index.full_path(id),
+                        size: index.sizes[id as usize],
+                        modified_unix: index.modified[id as usize],
+                    })
+                    .collect();
+                (max_sz, items)
+            })
+            .collect();
+        return (materialized, t0.elapsed().as_micros() as u64);
     }
 
     let require_same_name = matches!(mode, DupeMode::SameSizeAndName);
@@ -413,6 +526,7 @@ pub fn collect_duplicate_size_candidates(
                     name: index.name(id).to_string(),
                     parent_path: index.parent_path(id),
                     full_path: index.full_path(id),
+                    size: index.sizes[id as usize],
                     modified_unix: index.modified[id as usize],
                 })
                 .collect();
@@ -435,14 +549,39 @@ pub fn finalize_duplicates(
 ) -> DuplicateOutput {
     let t0 = Instant::now();
     let mut groups: Vec<DuplicateGroup> = Vec::new();
-    let verify_hash = matches!(mode, DupeMode::ExactBlake3);
     let max_bytes = if max_hash_mb == 0 {
         u64::MAX
     } else {
         max_hash_mb.saturating_mul(1024 * 1024)
     };
 
-    if !verify_hash {
+    if matches!(mode, DupeMode::SimilarImages) {
+        let all_imgs: Vec<DupeCandidate> = candidates
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .filter(|c| c.size <= max_bytes)
+            .collect();
+        groups = cluster_similar_images(all_imgs, max_groups, cancel);
+    } else if matches!(mode, DupeMode::FuzzyName) {
+        for (sz, items) in candidates {
+            let total: u64 = items.iter().map(|i| i.size).sum();
+            let wasted = total.saturating_sub(sz);
+            groups.push(DuplicateGroup {
+                size: sz,
+                wasted_bytes: wasted,
+                hash_hex: Some("fuzzy-name".into()),
+                items: items
+                    .into_iter()
+                    .map(|c| DuplicateItem {
+                        entry_id: c.entry_id,
+                        name: c.name,
+                        parent_path: c.parent_path,
+                        modified_unix: c.modified_unix,
+                    })
+                    .collect(),
+            });
+        }
+    } else if !matches!(mode, DupeMode::ExactBlake3) {
         for (sz, items) in candidates {
             let wasted = sz.saturating_mul(items.len() as u64 - 1);
             groups.push(DuplicateGroup {
@@ -618,4 +757,217 @@ fn hex_encode_short(digest: &[u8; 32]) -> String {
         let _ = write!(&mut s, "{b:02x}");
     }
     s
+}
+
+/// Normalizes a filename stem into canonical tokens while ignoring copy/numbered suffixes
+/// like `photo (1).jpg`, `report - Copy.docx`, `banner_v2.png` -> comparable stem key.
+fn fuzzy_stem_signature(name: &str) -> Option<u64> {
+    let stem = match name.rfind('.') {
+        Some(idx) if idx > 0 => &name[..idx],
+        _ => name,
+    };
+    let lower = stem.to_ascii_lowercase();
+    let mut tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    while let Some(&last) = tokens.last() {
+        let is_copy_noise = matches!(last, "copy" | "edited" | "final" | "backup" | "dup")
+            || (last.len() <= 3 && last.bytes().all(|b| b.is_ascii_digit()));
+        if tokens.len() > 1 && is_copy_noise {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+    let joined_len: usize = tokens.iter().map(|t| t.len()).sum();
+    if joined_len < 3 {
+        return None;
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for tok in tokens {
+        for b in tok.bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= b'|' as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(hash)
+}
+
+/// Computes a 64-bit perceptual difference hash (`dHash`: 9x8 luminance horizontal gradient).
+pub fn compute_image_dhash(path: &Path) -> Option<u64> {
+    if is_cloud_placeholder(path) {
+        return None;
+    }
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let img = reader.decode().ok()?;
+    let gray = img.resize_exact(9, 8, FilterType::Triangle).into_luma8();
+    let mut hash = 0u64;
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let left = gray.get_pixel(x, y).0[0];
+            let right = gray.get_pixel(x + 1, y).0[0];
+            if left > right {
+                hash |= 1u64 << (y * 8 + x);
+            }
+        }
+    }
+    Some(hash)
+}
+
+fn cluster_similar_images(
+    items: Vec<DupeCandidate>,
+    max_groups: usize,
+    cancel: Option<&AtomicBool>,
+) -> Vec<DuplicateGroup> {
+    const MAX_HAMMING_DIST: u32 = 6;
+    if items.len() < 2 {
+        return Vec::new();
+    }
+
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build();
+    let hashes: Vec<Option<u64>> = match &pool {
+        Ok(p) => p.install(|| {
+            items
+                .par_iter()
+                .map(|c| {
+                    if cancel.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+                        return None;
+                    }
+                    compute_image_dhash(&c.full_path)
+                })
+                .collect()
+        }),
+        Err(_) => items
+            .iter()
+            .map(|c| compute_image_dhash(&c.full_path))
+            .collect(),
+    };
+
+    let valid: Vec<(usize, u64)> = hashes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, h)| h.map(|v| (i, v)))
+        .collect();
+    if valid.len() < 2 {
+        return Vec::new();
+    }
+
+    // Pigeonhole LSH over 7 non-overlapping chunks covering 64 bits:
+    // Hamming distance <= 6 guarantees >= 1 exact matching band chunk!
+    const BAND_SHIFTS: [u32; 7] = [0, 9, 18, 27, 36, 45, 54];
+    const BAND_MASKS: [u64; 7] = [0x1ff, 0x1ff, 0x1ff, 0x1ff, 0x1ff, 0x1ff, 0x3ff];
+    let mut parent: Vec<usize> = (0..valid.len()).collect();
+
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    fn union(p: &mut [usize], a: usize, b: usize) {
+        let ra = find(p, a);
+        let rb = find(p, b);
+        if ra != rb {
+            p[rb] = ra;
+        }
+    }
+
+    for band in 0..7 {
+        if cancel.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+            break;
+        }
+        let mut buckets: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
+        for (vi, &(_, h)) in valid.iter().enumerate() {
+            let key = ((h >> BAND_SHIFTS[band]) & BAND_MASKS[band]) as u16;
+            buckets.entry(key).or_default().push(vi);
+        }
+        for idxs in buckets.into_values() {
+            if idxs.len() < 2 || idxs.len() > 256 {
+                continue;
+            }
+            for i in 0..idxs.len() {
+                let a = idxs[i];
+                let ha = valid[a].1;
+                for &b in &idxs[i + 1..] {
+                    let hb = valid[b].1;
+                    if (ha ^ hb).count_ones() <= MAX_HAMMING_DIST {
+                        union(&mut parent, a, b);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut clusters: FxHashMap<usize, Vec<(usize, u64)>> = FxHashMap::default();
+    for (vi, &(item_idx, h)) in valid.iter().enumerate() {
+        let root = find(&mut parent, vi);
+        clusters.entry(root).or_default().push((item_idx, h));
+    }
+
+    let mut groups: Vec<DuplicateGroup> = clusters
+        .into_values()
+        .filter(|c| c.len() >= 2)
+        .map(|mut c| {
+            c.sort_unstable_by(|a, b| items[b.0].size.cmp(&items[a.0].size));
+            let total: u64 = c.iter().map(|&(idx, _)| items[idx].size).sum();
+            let largest = items[c[0].0].size;
+            let rep_hash = c[0].1;
+            DuplicateGroup {
+                size: largest,
+                wasted_bytes: total.saturating_sub(largest),
+                hash_hex: Some(format!("dhash:{rep_hash:016x}")),
+                items: c
+                    .into_iter()
+                    .map(|(idx, _)| DuplicateItem {
+                        entry_id: items[idx].entry_id,
+                        name: items[idx].name.clone(),
+                        parent_path: items[idx].parent_path.clone(),
+                        modified_unix: items[idx].modified_unix,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+
+    groups.sort_unstable_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    if max_groups > 0 {
+        groups.truncate(max_groups);
+    }
+    groups
+}
+
+#[cfg(test)]
+mod dupe_tests {
+    use super::*;
+    use image::{ImageBuffer, Rgb};
+
+    #[test]
+    fn dhash_matches_resized_and_recompressed_image() {
+        let dir = std::env::temp_dir().join(format!("anything_dhash_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_fn(256, 256, |x, y| {
+            let r = ((x as f32 * 0.9 + (y as f32 * 0.25)) as u32 % 255) as u8;
+            let g = (((255 - x) as f32 * 0.5 + y as f32 * 0.5) as u32 % 255) as u8;
+            let b = ((y as f32 * 0.8) as u32 % 255) as u8;
+            Rgb([r, g, b])
+        });
+        let p_png = dir.join("orig.png");
+        let p_jpg = dir.join("recompressed_small.jpg");
+        img.save(&p_png).unwrap();
+        let resized = image::DynamicImage::ImageRgb8(img).resize_exact(128, 128, FilterType::Lanczos3);
+        resized.save(&p_jpg).unwrap();
+
+        let h1 = compute_image_dhash(&p_png).unwrap();
+        let h2 = compute_image_dhash(&p_jpg).unwrap();
+        let dist = (h1 ^ h2).count_ones();
+        assert!(dist <= 6, "expected similar dHash <= 6, got {dist}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

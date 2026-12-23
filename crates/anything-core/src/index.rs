@@ -12,6 +12,8 @@ pub const FLAG_DIR: u8 = 1 << 0;
 pub const FLAG_HIDDEN: u8 = 1 << 1;
 pub const FLAG_SYSTEM: u8 = 1 << 2;
 pub const FLAG_DELETED: u8 = 1 << 3;
+/// Set when physical allocated bytes (`disk_size`) differ from logical `size` (sparse/compressed/cloud files).
+pub const FLAG_DISK_OVERRIDE: u8 = 1 << 4;
 
 pub type EntryFlags = u8;
 
@@ -114,8 +116,9 @@ pub struct SearchIndex {
     pub first_child: Vec<u32>,
     pub next_sibling: Vec<u32>,
     pub sizes: Vec<u64>,
-    /// Physical bytes allocated on disk (handles sparse/VHDX, NTFS compression, WOF, cloud placeholders).
-    pub disk_sizes: Vec<u64>,
+    /// Sparse overrides for entries whose physical bytes on disk differ from logical `size`
+    /// (sparse/VHDX, NTFS compression, WOF, cloud placeholders). Saves 8 B/entry for normal files.
+    pub disk_size_overrides: FxHashMap<u32, u64>,
     pub modified: Vec<i64>,
     pub flags: Vec<u8>,
     pub volume_ids: Vec<u16>,
@@ -149,7 +152,7 @@ impl SearchIndex {
             first_child: Vec::with_capacity(estimated_entries),
             next_sibling: Vec::with_capacity(estimated_entries),
             sizes: Vec::with_capacity(estimated_entries),
-            disk_sizes: Vec::with_capacity(estimated_entries),
+            disk_size_overrides: FxHashMap::default(),
             modified: Vec::with_capacity(estimated_entries),
             flags: Vec::with_capacity(estimated_entries),
             volume_ids: Vec::with_capacity(estimated_entries),
@@ -223,7 +226,7 @@ impl SearchIndex {
         self.first_child.shrink_to_fit();
         self.next_sibling.shrink_to_fit();
         self.sizes.shrink_to_fit();
-        self.disk_sizes.shrink_to_fit();
+        self.disk_size_overrides.shrink_to_fit();
         self.modified.shrink_to_fit();
         self.flags.shrink_to_fit();
         self.volume_ids.shrink_to_fit();
@@ -256,7 +259,7 @@ impl SearchIndex {
         } else {
             hash_extension(name)
         };
-        let clean_flags = flags & !FLAG_DELETED;
+        let clean_flags = flags & !(FLAG_DELETED | FLAG_DISK_OVERRIDE);
         let init_disk = if clean_flags & FLAG_DIR != 0 { 0 } else { size };
 
         let entry_id = if let Some(slot) = self.free_list.pop() {
@@ -267,7 +270,7 @@ impl SearchIndex {
             self.first_child[idx] = NO_PARENT;
             self.next_sibling[idx] = NO_PARENT;
             self.sizes[idx] = size;
-            self.disk_sizes[idx] = init_disk;
+            self.disk_size_overrides.remove(&slot);
             self.modified[idx] = modified;
             self.flags[idx] = clean_flags;
             self.volume_ids[idx] = volume_id;
@@ -281,7 +284,6 @@ impl SearchIndex {
             self.first_child.push(NO_PARENT);
             self.next_sibling.push(NO_PARENT);
             self.sizes.push(size);
-            self.disk_sizes.push(init_disk);
             self.modified.push(modified);
             self.flags.push(clean_flags);
             self.volume_ids.push(volume_id);
@@ -325,21 +327,22 @@ impl SearchIndex {
         if idx >= self.flags.len() || (self.flags[idx] & FLAG_DELETED != 0) {
             return;
         }
-        let clean_flags = flags & !FLAG_DELETED;
-        let old_disk = if self.flags[idx] & FLAG_DIR != 0 {
-            0
-        } else {
-            self.disk_sizes[idx]
-        };
+        let mut clean_flags = flags & !(FLAG_DELETED | FLAG_DISK_OVERRIDE);
+        let old_disk = self.disk_size(entry_id);
         let new_disk = if clean_flags & FLAG_DIR != 0 {
+            self.disk_size_overrides.remove(&entry_id);
             0
-        } else {
+        } else if disk_size != size {
+            clean_flags |= FLAG_DISK_OVERRIDE;
+            self.disk_size_overrides.insert(entry_id, disk_size);
             disk_size
+        } else {
+            self.disk_size_overrides.remove(&entry_id);
+            size
         };
         let parent_id = self.parents[idx];
 
         self.sizes[idx] = size;
-        self.disk_sizes[idx] = new_disk;
         self.modified[idx] = modified;
         self.flags[idx] = clean_flags;
         self.revision = self.revision.wrapping_add(1);
@@ -513,11 +516,10 @@ impl SearchIndex {
         let idx = entry_id as usize;
         if idx < self.flags.len() && (self.flags[idx] & FLAG_DELETED == 0) {
             let old_parent = self.parents[idx];
-            let disk_b = if self.flags[idx] & FLAG_DIR != 0 {
-                0
-            } else {
-                self.disk_sizes[idx]
-            };
+            let disk_b = self.disk_size(entry_id);
+            if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
+                self.disk_size_overrides.remove(&entry_id);
+            }
             self.unlink_from_parent(entry_id);
             self.flags[idx] |= FLAG_DELETED;
             self.dead_name_bytes += self.name_lens[idx] as usize;
@@ -548,7 +550,7 @@ impl SearchIndex {
             }
             total_items += 1;
             if self.flags[idx] & FLAG_DIR == 0 {
-                total_bytes = total_bytes.saturating_add(self.disk_sizes[idx]);
+                total_bytes = total_bytes.saturating_add(self.disk_size(id));
             }
             let mut c = self.first_child[idx];
             while c != NO_PARENT && guard < 2_000_000 {
@@ -581,11 +583,10 @@ impl SearchIndex {
             child = next;
         }
 
-        let mut deleted_bytes = if self.flags[root_idx] & FLAG_DIR != 0 {
-            0
-        } else {
-            self.disk_sizes[root_idx]
-        };
+        let mut deleted_bytes = self.disk_size(entry_id);
+        if self.flags[root_idx] & FLAG_DISK_OVERRIDE != 0 {
+            self.disk_size_overrides.remove(&entry_id);
+        }
         let mut deleted_items = 1i64;
 
         self.flags[root_idx] |= FLAG_DELETED;
@@ -600,7 +601,10 @@ impl SearchIndex {
                 continue;
             }
             if self.flags[idx] & FLAG_DIR == 0 {
-                deleted_bytes = deleted_bytes.saturating_add(self.disk_sizes[idx]);
+                deleted_bytes = deleted_bytes.saturating_add(self.disk_size(id));
+            }
+            if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
+                self.disk_size_overrides.remove(&id);
             }
             deleted_items += 1;
             let mut c = self.first_child[idx];
@@ -771,6 +775,38 @@ impl SearchIndex {
         self.flags[entry_id as usize] & FLAG_DIR != 0
     }
 
+    #[inline]
+    pub fn disk_size(&self, entry_id: u32) -> u64 {
+        let idx = entry_id as usize;
+        if idx >= self.flags.len() || (self.flags[idx] & FLAG_DIR != 0) {
+            return 0;
+        }
+        if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
+            self.disk_size_overrides
+                .get(&entry_id)
+                .copied()
+                .unwrap_or(self.sizes[idx])
+        } else {
+            self.sizes[idx]
+        }
+    }
+
+    pub fn set_disk_size(&mut self, entry_id: u32, disk_sz: u64) {
+        let idx = entry_id as usize;
+        if idx >= self.flags.len() {
+            return;
+        }
+        if self.flags[idx] & FLAG_DIR != 0 || disk_sz == self.sizes[idx] {
+            if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
+                self.flags[idx] &= !FLAG_DISK_OVERRIDE;
+                self.disk_size_overrides.remove(&entry_id);
+            }
+        } else {
+            self.flags[idx] |= FLAG_DISK_OVERRIDE;
+            self.disk_size_overrides.insert(entry_id, disk_sz);
+        }
+    }
+
     /// Reconstructs the parent directory path (excluding the entry's own name).
     pub fn parent_path(&self, entry_id: u32) -> String {
         let idx = entry_id as usize;
@@ -844,6 +880,10 @@ impl SearchIndex {
                 self.first_child[idx] = NO_PARENT;
                 self.next_sibling[idx] = NO_PARENT;
                 self.parents[idx] = NO_PARENT;
+                if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
+                    self.flags[idx] &= !FLAG_DISK_OVERRIDE;
+                    self.disk_size_overrides.remove(&(idx as u32));
+                }
                 if self.flags[idx] & FLAG_DELETED == 0 {
                     self.flags[idx] |= FLAG_DELETED;
                     self.dead_name_bytes += self.name_lens[idx] as usize;
@@ -879,7 +919,7 @@ impl SearchIndex {
             + self.first_child.capacity() * 4
             + self.next_sibling.capacity() * 4
             + self.sizes.capacity() * 8
-            + self.disk_sizes.capacity() * 8
+            + self.disk_size_overrides.capacity() * 16
             + self.modified.capacity() * 8
             + self.flags.capacity()
             + self.volume_ids.capacity() * 2

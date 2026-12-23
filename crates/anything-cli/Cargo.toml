@@ -15,3 +15,4 @@ anything-query.workspace = true
 anything-ipc.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+crossterm.workspace = true
