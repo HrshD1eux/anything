@@ -33,6 +33,7 @@ WizardStyle=modern
 OutputDir={#OutputDir}
 OutputBaseFilename=Anything-{#AppVersion}-win64-setup
 LicenseFile={#SourceDir}\LICENSE
+SetupIconFile={#SourceDir}\docs\favicon.ico
 UninstallDisplayIcon={app}\anything.ico
 ChangesEnvironment=yes
 CloseApplications=yes

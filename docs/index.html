@@ -87,11 +87,11 @@
         "featureList": [
           "Parallelized Windows raw NTFS $MFT cold indexing and live USN Change Journal updates",
           "Cross-platform live directory watching via ReadDirectoryChangesW, macOS FSEvents, and Linux inotify",
-          "O(depth) incremental Disk Usage analyzer with OS Total/Used/Free drive capacity and hardlink deduplication",
-          "Two-stage Duplicate Finder with size grouping and optional BLAKE3 verification",
+          "GUI + terminal (--du / ncdu) O(depth) Disk Usage analyzer with OS Total/Used/Free drive capacity",
+          "Multi-mode Duplicate Finder with Size/Name, Fuzzy Name, perceptual dHash Similar Images, and BLAKE3 verification",
           "Lock-free UTF-8 and UTF-16 content: search and width:/height: image header filters skipping cloud placeholders",
-          "Batch multi-rename (F2) with regex, counters, and Ctrl+Z rename undo",
-          "Opt-in loopback-hardened HTTP and JSON web search server (--http)"
+          "Batch multi-rename (F2) with regex, counters, Ctrl+Z undo, and .efu File List viewer (Ctrl+O)",
+          "Opt-in loopback-hardened HTTP/JSON web search (--http) and ETP/FTP (--etp) servers"
         ],
         "offers": {
           "@type": "Offer",
@@ -136,7 +136,7 @@
             "name": "How much RAM does Anything use?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "After removing duplicate lowercase arenas, splitting padded name spans, and calling shrink_to_fit(), Anything stores 90.35 bytes per entry (measured on 50,001 entries), projecting roughly 517 MB at 6 million NTFS objects including logical sizes, physical disk allocations, and folder tree links."
+              "text": "After removing duplicate lowercase arenas, splitting padded name spans, replacing unconditional per-entry disk-size arrays with sparse overrides, and calling shrink_to_fit(), Anything measures 82.35 bytes per entry (on 50,001 entries), projecting ~471 MB at 6 million NTFS objects including parent/sibling trees for instant O(depth) Disk Usage deltas."
             }
           },
           {
@@ -246,24 +246,24 @@
             <p>Reads NTFS Master File Table clusters sequentially on Windows, handling 512e/4Kn sector alignment, <code class="mono">$ATTRIBUTE_LIST</code> extensions, WOF compression, and live USN updates.</p>
           </div>
           <div class="card">
-            <h3>Accurate Disk Usage</h3>
-            <p>Combines OS capacity (<code class="mono">GetDiskFreeSpaceExW</code> / <code class="mono">statvfs</code>) with MFT folder aggregation to show exact Used, Free, and Total space per drive alongside folder trees.</p>
+            <h3>GUI + CLI Disk Usage (<code class="mono">--du</code>)</h3>
+            <p>Combines OS capacity (<code class="mono">GetDiskFreeSpaceExW</code> / <code class="mono">statvfs</code>) with MFT folder aggregation in the desktop app and interactive <code class="mono">anything-cli --du</code> SSH terminal TUI.</p>
           </div>
           <div class="card">
-            <h3>Two-Stage Duplicate Finder</h3>
-            <p>Groups candidate sizes in memory within milliseconds, then optionally hashes size-matched groups using <code class="mono">BLAKE3</code> while skipping cloud placeholder files.</p>
+            <h3>Duplicates &amp; Image Similarity</h3>
+            <p>Groups by size, <code class="mono">Fuzzy Name</code>, or 64-bit perceptual <code class="mono">dHash</code> for resized/recompressed photos, and optionally verifies exact bytes via <code class="mono">BLAKE3</code> while skipping cloud placeholders.</p>
           </div>
           <div class="card">
             <h3>Rich Query Engine</h3>
-            <p>Supports boolean logic, <code class="mono">ext:</code>, <code class="mono">size:</code>, <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">width:</code>/<code class="mono">height:</code>, <code class="mono">empty:</code>, <code class="mono">depth:</code>, <code class="mono">fuzzy:</code>, regex, and lock-free UTF-8/UTF-16 <code class="mono">content:</code> search.</p>
+            <p>Supports boolean logic, <code class="mono">ext:</code>, <code class="mono">size:</code> (<code class="mono">b</code> through <code class="mono">pb</code>/<code class="mono">eb</code> &amp; bits), <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">width:</code>/<code class="mono">height:</code>, <code class="mono">empty:</code>, <code class="mono">depth:</code>, <code class="mono">fuzzy:</code>, regex, and UTF-8/UTF-16 <code class="mono">content:</code> search.</p>
           </div>
           <div class="card">
-            <h3>Custom Quick Filters &amp; HTTP API</h3>
-            <p>Editable filter pills (<code class="mono">Excel</code>, <code class="mono">Word</code>, <code class="mono">PDF</code>, <code class="mono">Corel</code>, <code class="mono">+ Custom</code>), smart excludes, plus an opt-in <code class="mono">--http</code> LAN web/JSON search server.</p>
+            <h3>Custom Filters, HTTP &amp; ETP</h3>
+            <p>Editable filter pills (<code class="mono">Excel</code>, <code class="mono">Word</code>, <code class="mono">PDF</code>, <code class="mono">Corel</code>, <code class="mono">+ Custom</code>), smart excludes, plus opt-in <code class="mono">--http</code> JSON search and <code class="mono">--etp</code> ETP/FTP servers.</p>
           </div>
           <div class="card">
             <h3>Keyboard-First Workflow</h3>
-            <p>Global hotkey (<code class="mono">Alt+Space</code>), multi-row select, batch multi-rename + <code class="mono">Ctrl+Z</code> undo, <code class="mono">CF_HDROP</code> copy/drag-out, <code class="mono">Open Terminal Here</code>, and full streaming CSV/EFU/TXT/M3U8/JSON export.</p>
+            <p>Global hotkey (<code class="mono">Alt+Space</code>), multi-row select, batch rename + <code class="mono">Ctrl+Z</code> undo, <code class="mono">.efu</code> viewer (<code class="mono">Ctrl+O</code>), <code class="mono">CF_HDROP</code> copy/drag-out, <code class="mono">Open Terminal Here</code>, and CSV/EFU/TXT/M3U8/JSON export.</p>
           </div>
         </div>
       </div>
@@ -322,7 +322,7 @@
 
         <div class="note-box">
           <strong>Honest Engineering Trade-Offs:</strong>
-          After splitting padded name spans and trimming vector/map capacity (<code class="mono">shrink_to_fit()</code>), <code class="mono">anything-core</code> measures <strong>90.35 B/entry</strong> (~517 MB projected for 6M NTFS objects, storing full 64-bit logical &amp; physical sizes plus parent/sibling trees for instant O(depth) Disk Usage deltas — still ~1.5–2x compact Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
+          After splitting padded name spans, using sparse disk-size overrides, and trimming capacity (<code class="mono">shrink_to_fit()</code>), <code class="mono">anything-core</code> measures <strong>82.35 B/entry</strong> (~471 MB projected for 6M NTFS objects, storing parent/sibling links for instant O(depth) Disk Usage deltas — still ~1.5x compact Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
         </div>
       </div>
     </section>
@@ -349,8 +349,8 @@
                 <td>Case-insensitive extension hash filter</td>
               </tr>
               <tr>
-                <td><code class="mono">size:&gt;50mb</code> / <code class="mono">size:&lt;4kb</code></td>
-                <td>Compare byte size (<code class="mono">b</code>, <code class="mono">kb</code>, <code class="mono">mb</code>, <code class="mono">gb</code>, <code class="mono">tb</code>)</td>
+                <td><code class="mono">size:&gt;50mb</code> / <code class="mono">size:&gt;1pb</code></td>
+                <td>Compare sizes (<code class="mono">b</code>, <code class="mono">kb..eb</code>, <code class="mono">pib/eib</code>, <code class="mono">bit/kbit..ebit</code>)</td>
               </tr>
               <tr>
                 <td><code class="mono">dm:today</code> / <code class="mono">dm:&gt;=2026-01-01</code></td>
