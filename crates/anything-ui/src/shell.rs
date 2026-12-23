@@ -53,7 +53,13 @@ mod imp {
 
     pub fn reveal_in_explorer(full_path: &str) {
         let exe = to_wide("explorer.exe");
-        let args = to_wide(&format!("/select,\"{full_path}\""));
+        let norm = full_path.trim();
+        let arg_str = if norm.len() <= 3 && (norm.ends_with('\\') || norm.ends_with('/')) {
+            format!("\"{norm}\"")
+        } else {
+            format!("/select,\"{norm}\"")
+        };
+        let args = to_wide(&arg_str);
         let verb = to_wide("open");
         unsafe {
             ShellExecuteW(

@@ -1,0 +1,28 @@
+# Anything
+
+> Open-source (GNU GPLv3) Rust desktop file search, O(depth) disk-usage analyzer, batch multi-renamer, and two-stage BLAKE3 duplicate finder for Windows, macOS, and Linux (`com.hrshd1eux.anything`).
+
+Anything indexes Windows NTFS volumes directly from the raw `$MFT` and keeps changes live via the USN Change Journal (`ReadDirectoryChangesW` for non-NTFS / `--include` folders), while macOS and Linux builds watch local trees live via `notify` (`FSEvents` / `inotify`). It operates 100% locally with zero telemetry and explicitly skips cloud-only placeholder files (`FILE_ATTRIBUTE_OFFLINE`, `FILE_ATTRIBUTE_RECALL_ON_OPEN`, `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`).
+
+## Documentation & Structured Discovery
+
+- [Official Website](https://hrshd1eux.github.io/anything/): Feature overview, measured benchmarks, query syntax, FAQ, and direct downloads.
+- [Comprehensive Technical Reference](https://hrshd1eux.github.io/anything/llms-full.txt): Crate architecture, CLI usage, HTTP/JSON search API schema, full query grammar, and measured hardware benchmarks.
+- [Machine-Readable Release & Action Catalog](https://hrshd1eux.github.io/anything/catalog.json): Structured JSON metadata with exact v0.4.4 release assets, SHA-256 verification commands, and package manager install actions.
+- [GitHub Repository](https://github.com/HrshD1eux/anything): Complete Rust source workspace, CI/CD release workflows, and package manifests.
+- [Privacy, Terms & Legal](https://hrshd1eux.github.io/anything/legal.html): GPL-3.0 notices, RSA-4096 `SHA256SUMS.txt.sig` verification, and contact (`hrshd1eux@proton.me`).
+
+## Measured Highlights
+
+- **Cold raw `$MFT` scan (4 NTFS drives, 6,019,032 objects):** `19.74 s` total (earlier single-thread baseline; `parse_mft_record` is now parallelized with `rayon`).
+- **Broad daemon query (6,021,094 objects, 4,295,520 matches):** `190.87 ms` including IPC and sorting top 50,000 display rows.
+- **Selective queries (28,385 files in `System32`):** `0.73 – 5.01 ms`.
+- **Memory footprint:** `90.35 B/entry` measured on 50,001 entries after `shrink_to_fit()` (~517 MB projected at 6M NTFS objects).
+- **Local HTTP JSON API (`--http`):** `0.348 ms` on 30,226 workspace files.
+
+## Quick Install Commands (Agent / CLI Reference)
+
+- **Scoop (Windows):** `scoop bucket add anything https://github.com/HrshD1eux/anything && scoop install anything`
+- **Homebrew Cask (macOS):** `brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything`
+- **Cargo (All OSes):** `cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli`
+- **Direct Releases:** `https://github.com/HrshD1eux/anything/releases/latest`

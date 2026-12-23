@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "id": "com.hrshd1eux.anything",
+  "name": "Anything",
+  "version": "0.4.4",
+  "license": "GPL-3.0-only",
+  "homepage": "https://hrshd1eux.github.io/anything/",
+  "repository": "https://github.com/HrshD1eux/anything",
+  "author": {
+    "name": "HrshD1eux",
+    "email": "hrshd1eux@proton.me",
+    "url": "https://github.com/HrshD1eux"
+  },
+  "documentation": {
+    "llms_txt": "https://hrshd1eux.github.io/anything/llms.txt",
+    "llms_full_txt": "https://hrshd1eux.github.io/anything/llms-full.txt",
+    "privacy": "https://hrshd1eux.github.io/anything/privacy.html",
+    "terms": "https://hrshd1eux.github.io/anything/terms.html",
+    "legal": "https://hrshd1eux.github.io/anything/legal.html"
+  },
+  "binaries": ["anything", "anything-service", "anything-cli"],
+  "install_actions": {
+    "windows_x64": {
+      "setup_exe": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-win64-setup.exe",
+      "portable_zip": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-win64-portable.zip",
+      "scoop": "scoop bucket add anything https://github.com/HrshD1eux/anything && scoop install anything"
+    },
+    "macos_arm64": {
+      "dmg": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-macos-arm64.dmg",
+      "pkg": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-macos-arm64.pkg",
+      "portable_tar_gz": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-macos-arm64-portable.tar.gz",
+      "portable_zip": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-macos-arm64-portable.zip",
+      "homebrew_cask": "brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything"
+    },
+    "linux_x86_64": {
+      "deb": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/anything_0.4.4_amd64.deb",
+      "portable_tar_gz": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/anything-0.4.4-linux-x86_64.tar.gz"
+    },
+    "cargo_git": "cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli"
+  },
+  "verification": {
+    "sha256sums_url": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/SHA256SUMS.txt",
+    "signature_url": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/SHA256SUMS.txt.sig",
+    "public_key_url": "https://github.com/HrshD1eux/anything/releases/download/v0.4.4/signing-pub.pem",
+    "verify_commands": [
+      "sha256sum -c SHA256SUMS.txt",
+      "openssl dgst -sha256 -verify signing-pub.pem -signature SHA256SUMS.txt.sig SHA256SUMS.txt"
+    ]
+  },
+  "local_http_api": {
+    "enable_cli": "anything-service --console --http 127.0.0.1:8088",
+    "search_endpoint": "/api/search",
+    "query_params": ["q", "sort", "dir", "fuzzy", "limit", "offset", "excludes"],
+    "security": "No wildcard CORS; blocks cross-site Sec-Fetch-Site and cross-origin requests; enforces loopback Host header validation."
+  }
+}

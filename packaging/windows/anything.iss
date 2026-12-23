@@ -33,7 +33,8 @@ WizardStyle=modern
 OutputDir={#OutputDir}
 OutputBaseFilename=Anything-{#AppVersion}-win64-setup
 LicenseFile={#SourceDir}\LICENSE
-UninstallDisplayIcon={app}\anything.exe
+UninstallDisplayIcon={app}\anything.ico
+ChangesEnvironment=yes
 CloseApplications=yes
 RestartApplications=no
 
@@ -44,17 +45,24 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "installservice"; Description: "Install & start Anything Windows Service (required for instant raw NTFS indexing)"; GroupDescription: "Background Indexing Service:"
 
+[InstallDelete]
+Type: filesandordirs; Name: "{autoprograms}\Anything"
+
 [Files]
 Source: "{#SourceDir}\target\release\anything.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\target\release\anything-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\target\release\anything-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\docs\favicon.ico"; DestDir: "{app}"; DestName: "anything.ico"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Anything"; Filename: "{app}\anything.exe"
-Name: "{group}\Uninstall Anything"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Anything"; Filename: "{app}\anything.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Anything"; Filename: "{app}\anything.exe"; WorkingDir: "{app}"; IconFilename: "{app}\anything.ico"; AppUserModelID: "{#AppId}"; Comment: "Fast instant desktop file search, disk usage & duplicate finder"
+Name: "{autodesktop}\Anything"; Filename: "{app}\anything.exe"; WorkingDir: "{app}"; IconFilename: "{app}\anything.ico"; AppUserModelID: "{#AppId}"; Tasks: desktopicon
+
+[Registry]
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\anything.exe"; ValueType: string; ValueData: "{app}\anything.exe"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\anything.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Flags: uninsdeletekey
 
 [Run]
 Filename: "sc.exe"; Parameters: "stop AnythingService"; Flags: runhidden waituntilterminated; StatusMsg: "Stopping existing AnythingService (if running)..."

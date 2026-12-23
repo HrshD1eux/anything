@@ -240,26 +240,166 @@ pub fn query_volume_space_bytes(root: &str) -> Option<(u64, u64)> {
     }
 }
 
-/// Formats byte sizes concisely for dense tabular display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SizeDisplayUnit {
+    #[default]
+    AutoBytes,
+    AutoBits,
+    Bits,
+    Bytes,
+    Kilobits,
+    Kilobytes,
+    Megabits,
+    Megabytes,
+    Gigabits,
+    Gigabytes,
+    Terabits,
+    Terabytes,
+    Petabits,
+    Petabytes,
+    Exabits,
+    Exabytes,
+}
+
+impl SizeDisplayUnit {
+    pub const ALL: [SizeDisplayUnit; 16] = [
+        SizeDisplayUnit::AutoBytes,
+        SizeDisplayUnit::AutoBits,
+        SizeDisplayUnit::Bits,
+        SizeDisplayUnit::Bytes,
+        SizeDisplayUnit::Kilobits,
+        SizeDisplayUnit::Kilobytes,
+        SizeDisplayUnit::Megabits,
+        SizeDisplayUnit::Megabytes,
+        SizeDisplayUnit::Gigabits,
+        SizeDisplayUnit::Gigabytes,
+        SizeDisplayUnit::Terabits,
+        SizeDisplayUnit::Terabytes,
+        SizeDisplayUnit::Petabits,
+        SizeDisplayUnit::Petabytes,
+        SizeDisplayUnit::Exabits,
+        SizeDisplayUnit::Exabytes,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoBytes => "Auto (B..EB+)",
+            Self::AutoBits => "Auto Bits (b..Eb+)",
+            Self::Bits => "b (bits)",
+            Self::Bytes => "B (Bytes)",
+            Self::Kilobits => "Kb",
+            Self::Kilobytes => "KB",
+            Self::Megabits => "Mb",
+            Self::Megabytes => "MB",
+            Self::Gigabits => "Gb",
+            Self::Gigabytes => "GB",
+            Self::Terabits => "Tb",
+            Self::Terabytes => "TB",
+            Self::Petabits => "Pb",
+            Self::Petabytes => "PB",
+            Self::Exabits => "Eb",
+            Self::Exabytes => "EB",
+        }
+    }
+
+    pub fn id_str(self) -> &'static str {
+        match self {
+            Self::AutoBytes => "auto_bytes",
+            Self::AutoBits => "auto_bits",
+            Self::Bits => "b",
+            Self::Bytes => "B",
+            Self::Kilobits => "Kb",
+            Self::Kilobytes => "KB",
+            Self::Megabits => "Mb",
+            Self::Megabytes => "MB",
+            Self::Gigabits => "Gb",
+            Self::Gigabytes => "GB",
+            Self::Terabits => "Tb",
+            Self::Terabytes => "TB",
+            Self::Petabits => "Pb",
+            Self::Petabytes => "PB",
+            Self::Exabits => "Eb",
+            Self::Exabytes => "EB",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim() {
+            "auto_bits" => Self::AutoBits,
+            "b" => Self::Bits,
+            "B" => Self::Bytes,
+            "Kb" | "kb" => Self::Kilobits,
+            "KB" => Self::Kilobytes,
+            "Mb" | "mb" => Self::Megabits,
+            "MB" => Self::Megabytes,
+            "Gb" | "gb" => Self::Gigabits,
+            "GB" => Self::Gigabytes,
+            "Tb" | "tb" => Self::Terabits,
+            "TB" => Self::Terabytes,
+            "Pb" | "pb" => Self::Petabits,
+            "PB" => Self::Petabytes,
+            "Eb" | "eb" => Self::Exabits,
+            "EB" => Self::Exabytes,
+            _ => Self::AutoBytes,
+        }
+    }
+}
+
+/// Formats byte sizes concisely across B, KB, MB, GB, TB, PB, EB and above.
 pub fn format_size(bytes: u64, is_dir: bool) -> String {
+    format_size_with_unit(bytes, is_dir, SizeDisplayUnit::AutoBytes)
+}
+
+/// Formats byte sizes either automatically (Bytes/Bits from `b`/`B` past `PB`/`EB`+) or in a fixed unit.
+pub fn format_size_with_unit(bytes: u64, is_dir: bool, unit: SizeDisplayUnit) -> String {
     if is_dir {
         return String::new();
     }
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    const TB: f64 = GB * 1024.0;
+    const K: f64 = 1024.0;
+    const UNITS_BYTES: [&str; 9] = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
+    const UNITS_BITS: [&str; 9] = ["b", "Kb", "Mb", "Gb", "Tb", "Pb", "Eb", "Zb", "Yb"];
 
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else if b < TB {
-        format!("{:.2} GB", b / GB)
-    } else {
-        format!("{:.2} TB", b / TB)
+    match unit {
+        SizeDisplayUnit::AutoBytes => {
+            if bytes < 1024 {
+                return format!("{bytes} B");
+            }
+            let mut val = bytes as f64;
+            let mut idx = 0usize;
+            while val >= K && idx + 1 < UNITS_BYTES.len() {
+                val /= K;
+                idx += 1;
+            }
+            let prec = if idx >= 3 { 2 } else { 1 };
+            format!("{val:.prec$} {}", UNITS_BYTES[idx])
+        }
+        SizeDisplayUnit::AutoBits => {
+            let bits = (bytes as u128).saturating_mul(8);
+            if bits < 1024 {
+                return format!("{bits} b");
+            }
+            let mut val = bits as f64;
+            let mut idx = 0usize;
+            while val >= K && idx + 1 < UNITS_BITS.len() {
+                val /= K;
+                idx += 1;
+            }
+            let prec = if idx >= 3 { 2 } else { 1 };
+            format!("{val:.prec$} {}", UNITS_BITS[idx])
+        }
+        SizeDisplayUnit::Bits => format!("{} b", (bytes as u128).saturating_mul(8)),
+        SizeDisplayUnit::Bytes => format!("{bytes} B"),
+        SizeDisplayUnit::Kilobits => format!("{:.2} Kb", (bytes as f64 * 8.0) / K),
+        SizeDisplayUnit::Kilobytes => format!("{:.2} KB", bytes as f64 / K),
+        SizeDisplayUnit::Megabits => format!("{:.2} Mb", (bytes as f64 * 8.0) / K.powi(2)),
+        SizeDisplayUnit::Megabytes => format!("{:.2} MB", bytes as f64 / K.powi(2)),
+        SizeDisplayUnit::Gigabits => format!("{:.2} Gb", (bytes as f64 * 8.0) / K.powi(3)),
+        SizeDisplayUnit::Gigabytes => format!("{:.2} GB", bytes as f64 / K.powi(3)),
+        SizeDisplayUnit::Terabits => format!("{:.2} Tb", (bytes as f64 * 8.0) / K.powi(4)),
+        SizeDisplayUnit::Terabytes => format!("{:.2} TB", bytes as f64 / K.powi(4)),
+        SizeDisplayUnit::Petabits => format!("{:.3} Pb", (bytes as f64 * 8.0) / K.powi(5)),
+        SizeDisplayUnit::Petabytes => format!("{:.3} PB", bytes as f64 / K.powi(5)),
+        SizeDisplayUnit::Exabits => format!("{:.4} Eb", (bytes as f64 * 8.0) / K.powi(6)),
+        SizeDisplayUnit::Exabytes => format!("{:.4} EB", bytes as f64 / K.powi(6)),
     }
 }

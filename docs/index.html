@@ -3,14 +3,163 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Anything — Fast Desktop File Search, Disk Usage & Duplicate Finder</title>
-  <meta name="description" content="Open-source Rust desktop file search using raw NTFS $MFT + USN Journal indexing, folder disk-usage analysis, content search, and BLAKE3 duplicate verification.">
+  <title>Anything — Open-Source Rust Desktop File Search, Disk Usage &amp; Duplicate Finder</title>
+  <meta name="description" content="Open-source (GNU GPLv3) Rust desktop file search using raw NTFS $MFT + USN Journal on Windows and FSEvents/inotify on macOS/Linux, with O(depth) disk-usage analysis, lock-free content search, batch rename, and BLAKE3 duplicate verification.">
+  <meta name="keywords" content="Anything, desktop file search, Rust file search, NTFS MFT search, USN change journal, Windows file search alternative, disk usage analyzer, BLAKE3 duplicate finder, batch file rename, open source GPLv3, macOS FSEvents, Linux inotify">
+  <meta name="author" content="HrshD1eux">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="canonical" href="https://hrshd1eux.github.io/anything/">
+  <link rel="alternate" type="text/plain" title="LLMs Context" href="https://hrshd1eux.github.io/anything/llms.txt">
+  <link rel="alternate" type="application/json" title="Agent Software Catalog" href="https://hrshd1eux.github.io/anything/catalog.json">
+  <link rel="sitemap" type="application/xml" title="Sitemap" href="https://hrshd1eux.github.io/anything/sitemap.xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Anything">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Anything — Fast Rust Desktop Search, Disk Usage &amp; Duplicate Finder">
+  <meta property="og:description" content="Open-source (GNU GPLv3) Rust desktop file search indexing 6M+ objects via $MFT/USN and FSEvents/inotify, with O(depth) Disk Usage, BLAKE3 duplicates, and batch rename.">
+  <meta property="og:url" content="https://hrshd1eux.github.io/anything/">
+  <meta property="og:image" content="https://hrshd1eux.github.io/anything/assets/search-light.png">
+  <meta property="og:image:alt" content="Anything desktop search interface in Light theme with details preview pane">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Anything — Open-Source Rust Desktop Search, Disk Usage &amp; Duplicate Finder">
+  <meta name="twitter:description" content="Sub-5 ms queries on indexed drives, O(depth) folder size analysis, batch multi-rename, and BLAKE3 duplicate verification in Rust (GNU GPLv3).">
+  <meta name="twitter:image" content="https://hrshd1eux.github.io/anything/assets/search-light.png">
+
   <link rel="icon" href="favicon.ico?v=2" sizes="any">
   <link rel="shortcut icon" href="favicon.ico?v=2">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png?v=2">
   <link rel="icon" type="image/png" sizes="256x256" href="assets/icon.png?v=2">
   <link rel="apple-touch-icon" href="assets/icon.png?v=2">
   <link rel="stylesheet" href="styles.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://hrshd1eux.github.io/anything/#website",
+        "url": "https://hrshd1eux.github.io/anything/",
+        "name": "Anything",
+        "description": "Official site and direct downloads for Anything, an open-source Rust desktop file search, disk-usage analyzer, and duplicate finder.",
+        "inLanguage": "en",
+        "publisher": { "@id": "https://hrshd1eux.github.io/anything/#author" }
+      },
+      {
+        "@type": "Person",
+        "@id": "https://hrshd1eux.github.io/anything/#author",
+        "name": "HrshD1eux",
+        "email": "hrshd1eux@proton.me",
+        "url": "https://github.com/HrshD1eux",
+        "sameAs": [
+          "https://github.com/HrshD1eux",
+          "https://github.com/HrshD1eux/anything"
+        ]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://hrshd1eux.github.io/anything/#software",
+        "name": "Anything",
+        "alternateName": "com.hrshd1eux.anything",
+        "applicationCategory": "UtilitiesApplication",
+        "applicationSubCategory": "Desktop File Search and Disk Analyzer",
+        "operatingSystem": "Windows 10, Windows 11, macOS (Apple Silicon), Linux (x86_64)",
+        "softwareVersion": "0.4.4",
+        "dateModified": "2026-12-21",
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "isAccessibleForFree": true,
+        "author": { "@id": "https://hrshd1eux.github.io/anything/#author" },
+        "publisher": { "@id": "https://hrshd1eux.github.io/anything/#author" },
+        "url": "https://hrshd1eux.github.io/anything/",
+        "downloadUrl": "https://github.com/HrshD1eux/anything/releases/latest",
+        "installUrl": "https://hrshd1eux.github.io/anything/#downloads",
+        "codeRepository": "https://github.com/HrshD1eux/anything",
+        "programmingLanguage": "Rust",
+        "screenshot": [
+          "https://hrshd1eux.github.io/anything/assets/search-light.png",
+          "https://hrshd1eux.github.io/anything/assets/disk-usage.png",
+          "https://hrshd1eux.github.io/anything/assets/duplicates.png",
+          "https://hrshd1eux.github.io/anything/assets/search-dark.png"
+        ],
+        "featureList": [
+          "Parallelized Windows raw NTFS $MFT cold indexing and live USN Change Journal updates",
+          "Cross-platform live directory watching via ReadDirectoryChangesW, macOS FSEvents, and Linux inotify",
+          "O(depth) incremental Disk Usage analyzer with OS Total/Used/Free drive capacity and hardlink deduplication",
+          "Two-stage Duplicate Finder with size grouping and optional BLAKE3 verification",
+          "Lock-free UTF-8 and UTF-16 content: search and width:/height: image header filters skipping cloud placeholders",
+          "Batch multi-rename (F2) with regex, counters, and Ctrl+Z rename undo",
+          "Opt-in loopback-hardened HTTP and JSON web search server (--http)"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        },
+        "potentialAction": [
+          {
+            "@type": "DownloadAction",
+            "name": "Download Latest Release",
+            "target": {
+              "@type": "EntryPoint",
+              "urlTemplate": "https://hrshd1eux.github.io/anything/catalog.json",
+              "contentType": "application/json"
+            }
+          }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://hrshd1eux.github.io/anything/#faq-schema",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "What is Anything?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Anything (com.hrshd1eux.anything) is a free, open-source GNU GPLv3 desktop file search app, O(depth) disk-usage analyzer, batch renamer, and two-stage BLAKE3 duplicate finder written in Rust for Windows, macOS, and Linux."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How fast is Anything on millions of files?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "In Windows 11 measurements across 4 NTFS drives (6,019,032 objects), initial cold scanning completed in 19.74 seconds, broad worst-case queries matching 4.29M rows ran in 190.87 ms over IPC, selective indexed queries on 28,385 files ran in 0.73 to 5.01 ms, and local HTTP JSON queries on 30,226 files ran in 0.348 ms."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How much RAM does Anything use?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "After removing duplicate lowercase arenas, splitting padded name spans, and calling shrink_to_fit(), Anything stores 90.35 bytes per entry (measured on 50,001 entries), projecting roughly 517 MB at 6 million NTFS objects including logical sizes, physical disk allocations, and folder tree links."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Anything collect telemetry or download OneDrive/iCloud cloud files?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Anything runs 100% locally with zero telemetry or analytics, and explicitly skips cloud placeholder attributes (FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, and FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) during previews, content: scans, and BLAKE3 duplicate verification."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I install Anything cleanly and verify downloads?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Download the Windows (.exe or portable .zip), macOS (.dmg or .pkg), or Linux (.deb or .tar.gz) package directly from this page or install via Scoop (HrshD1eux/anything bucket), Homebrew Cask, or Cargo. Every release ships SHA256SUMS.txt, SHA256SUMS.txt.sig, and signing-pub.pem for verification."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -23,6 +172,7 @@
         <a href="#screenshots">Screenshots</a>
         <a href="#benchmarks">Benchmarks</a>
         <a href="#syntax">Query Syntax</a>
+        <a href="#faq">FAQ</a>
         <button type="button" class="nav-dl" data-open-dl>Download</button>
         <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -236,10 +386,22 @@
       <div class="container">
         <h2>Direct Downloads &amp; Free CLI Installers</h2>
         <p class="section-desc">
-          Select your operating system to download the setup package or portable bundle directly (<span class="js-rel-tag mono">v0.3.0</span>), or install from the terminal.
+          Select your operating system to download the setup package or portable bundle directly (<span class="js-rel-tag mono">v0.4.4</span>), or install from the terminal.
         </p>
 
         <div class="dl-panel" data-dl-root="inline"></div>
+
+        <noscript>
+          <div class="note-box">
+            <strong>Direct v0.4.4 Downloads (JavaScript disabled):</strong>
+            <ul>
+              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-win64-setup.exe">Windows x64 Installer (.exe)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-win64-portable.zip">Windows Portable (.zip)</a></li>
+              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-macos-arm64.dmg">macOS Apple Silicon (.dmg)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.4.4/Anything-0.4.4-macos-arm64.pkg">macOS Installer (.pkg)</a></li>
+              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.4.4/anything_0.4.4_amd64.deb">Linux Debian/Ubuntu (.deb)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.4.4/anything-0.4.4-linux-x86_64.tar.gz">Linux Portable (.tar.gz)</a></li>
+              <li><a href="catalog.json">Machine-Readable Release Catalog (JSON)</a> · <a href="llms.txt">LLMs Context (llms.txt)</a></li>
+            </ul>
+          </div>
+        </noscript>
 
         <h3 style="margin: 28px 0 10px; font-size: 16px;">Build from Source</h3>
         <pre><code>git clone https://github.com/HrshD1eux/anything.git
@@ -248,12 +410,47 @@ cargo build --release --workspace
 cargo test --workspace</code></pre>
       </div>
     </section>
+
+    <section id="faq">
+      <div class="container">
+        <h2>Frequently Asked Questions</h2>
+        <p class="section-desc">
+          Direct technical answers on architecture, memory usage, privacy, and supported operating systems.
+        </p>
+        <div class="faq-list">
+          <article class="faq-item">
+            <h3>What is Anything?</h3>
+            <p><strong>Anything</strong> (<code class="mono">com.hrshd1eux.anything</code>) is a free, open-source (<strong>GNU GPLv3</strong>) desktop file search engine, <code class="mono">O(depth)</code> disk-usage analyzer, batch renamer, and two-stage <code class="mono">BLAKE3</code> duplicate finder written in Rust for Windows, macOS, and Linux.</p>
+          </article>
+          <article class="faq-item">
+            <h3>How fast is Anything on millions of files?</h3>
+            <p>In Windows 11 measurements across 4 NTFS drives (<strong>6,019,032 objects</strong>), initial cold scanning finished in <strong>19.74 seconds</strong>, worst-case queries returning 4.29M hits ran in <strong>190.87 ms</strong> over IPC, selective queries on 28,385 files ran in <strong>0.73 – 5.01 ms</strong>, and HTTP JSON API search on 30,226 files ran in <strong>0.348 ms</strong>.</p>
+          </article>
+          <article class="faq-item">
+            <h3>How much RAM does Anything use?</h3>
+            <p>After splitting padded name spans and trimming vector slack via <code class="mono">shrink_to_fit()</code>, <code class="mono">anything-core</code> uses <strong>90.35 B/entry</strong> (measured on 50,001 entries), or roughly <strong>517 MB projected at 6 million NTFS objects</strong> including logical sizes, physical on-disk allocation sizes, and parent-child folder links.</p>
+          </article>
+          <article class="faq-item">
+            <h3>Does Anything collect telemetry or download OneDrive files?</h3>
+            <p>No. Indexing and queries run 100% locally with zero telemetry. Preview, <code class="mono">content:</code> search, and <code class="mono">BLAKE3</code> duplicate verification skip Windows cloud placeholder attributes (<code class="mono">FILE_ATTRIBUTE_OFFLINE</code>, <code class="mono">FILE_ATTRIBUTE_RECALL_ON_OPEN</code>, and <code class="mono">FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS</code>).</p>
+          </article>
+          <article class="faq-item">
+            <h3>How do I install and verify Anything?</h3>
+            <p>Download the signed Windows (<code class="mono">.exe</code> / <code class="mono">.zip</code>), macOS (<code class="mono">.dmg</code> / <code class="mono">.pkg</code>), or Linux (<code class="mono">.deb</code> / <code class="mono">.tar.gz</code>) packages directly from the download selector above, or install with <strong>Scoop</strong>, <strong>Homebrew Cask</strong>, or <strong>Cargo</strong>. Verify checksums using <code class="mono">SHA256SUMS.txt</code>, <code class="mono">SHA256SUMS.txt.sig</code>, and <code class="mono">signing-pub.pem</code>.</p>
+          </article>
+          <article class="faq-item">
+            <h3>What query filters and HTTP options are built in?</h3>
+            <p>Anything supports booleans (<code class="mono">|</code>, <code class="mono">!</code>, <code class="mono">(...)</code>), <code class="mono">ext:</code>, <code class="mono">size:</code>, <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">width:</code>/<code class="mono">height:</code>, <code class="mono">empty:</code>, <code class="mono">childcount:</code>, <code class="mono">depth:</code>, <code class="mono">attrib:</code>, <code class="mono">fuzzy:</code>, <code class="mono">regex:</code>, lock-free UTF-8/UTF-16 <code class="mono">content:</code>, plus an opt-in loopback-hardened <code class="mono">--http</code> JSON API.</p>
+          </article>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div id="dl-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="dl-modal-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="dl-modal-title">Download Anything (<span class="js-rel-tag mono">v0.3.0</span>)</h3>
+        <h3 id="dl-modal-title">Download Anything (<span class="js-rel-tag mono">v0.4.4</span>)</h3>
         <button type="button" class="modal-close" id="dl-modal-close">Close</button>
       </div>
       <p style="margin: 0 0 14px; font-size: 14px; color: var(--text-secondary);">
@@ -273,6 +470,9 @@ cargo test --workspace</code></pre>
         <a href="privacy.html">Privacy Policy</a>
         <a href="terms.html">Terms of Use</a>
         <a href="legal.html">Legal &amp; Security</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="catalog.json">catalog.json</a>
+        <a href="sitemap.xml">Sitemap</a>
         <a href="mailto:hrshd1eux@proton.me">hrshd1eux@proton.me</a>
         <a href="https://github.com/HrshD1eux/anything/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
       </div>
@@ -299,7 +499,7 @@ cargo test --workspace</code></pre>
       return 'windows';
     }
 
-    let currentTag = 'v0.3.0';
+    let currentTag = 'v0.4.4';
     let currentOS = detectOS();
 
     function buildDefaultCatalog(tag) {

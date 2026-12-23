@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 use regex::RegexBuilder;
-use anything_core::{format_size, format_unix_secs, SearchIndex};
+use anything_core::{
+    format_size, format_size_with_unit, format_unix_secs, SearchIndex, SizeDisplayUnit,
+};
 use anything_ipc::{
     connect_and_send, IpcDiskUsageEntry, IpcDupeMode, IpcDuplicateGroup, IpcExportFormat,
     IpcRequest, IpcResponse, IpcRow, IpcSearchModes, IpcSortDir, IpcSortField,
@@ -1991,7 +1993,7 @@ impl SearchApp {
                     if ui.button("Open").clicked() {
                         shell::open_item(&full_path);
                     }
-                    if ui.button("Reveal").clicked() {
+                    if ui.button("Show in File Explorer").clicked() {
                         shell::reveal_in_explorer(&full_path);
                     }
                     if ui.button("Copy File").clicked() {
@@ -2026,14 +2028,18 @@ impl SearchApp {
 
                         if !row.is_dir {
                             ui.label(egui::RichText::new("Size").size(12.0).color(p.text_muted));
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} ({} bytes)",
-                                    format_size(row.size, false),
-                                    format_thousands(row.size as usize)
-                                ))
-                                .size(12.0)
-                                .color(p.text_primary),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "{} ({} B / {})",
+                                        format_size_with_unit(row.size, false, self.config.size_unit),
+                                        format_thousands(row.size as usize),
+                                        format_size_with_unit(row.size, false, SizeDisplayUnit::AutoBits),
+                                    ))
+                                    .size(12.0)
+                                    .color(p.text_primary),
+                                )
+                                .wrap(),
                             );
                             ui.end_row();
                         }
@@ -2292,22 +2298,47 @@ impl SearchApp {
                 for (label, field_opt, right_align) in cols {
                     header.col(|ui| {
                         let rect = ui.max_rect();
-                        ui.painter().rect_filled(rect, CornerRadius::ZERO, p.bg_header);
+                        let click_rect = Rect::from_min_max(
+                            Pos2::new(rect.left() + 2.0, rect.top()),
+                            Pos2::new((rect.right() - 5.0).max(rect.left() + 2.0), rect.bottom()),
+                        );
+                        let hdr_resp = ui.interact(
+                            click_rect,
+                            ui.id().with(("search_hdr", label)),
+                            egui::Sense::click(),
+                        );
+                        let hovered = hdr_resp.hovered() && field_opt.is_some();
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::ZERO,
+                            if hovered { p.bg_hover } else { p.bg_header },
+                        );
                         ui.painter().line_segment(
                             [rect.left_bottom(), rect.right_bottom()],
                             Stroke::new(1.0, p.border_subtle),
                         );
+                        if hovered {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+
                         let layout = if right_align {
                             egui::Layout::right_to_left(egui::Align::Center)
                         } else {
                             egui::Layout::left_to_right(egui::Align::Center)
                         };
+                        let header_title = if field_opt == Some(IpcSortField::Size)
+                            && self.config.size_unit != SizeDisplayUnit::AutoBytes
+                        {
+                            format!("Size ({})", self.config.size_unit.id_str())
+                        } else {
+                            label.to_string()
+                        };
                         ui.with_layout(layout, |ui| {
                             ui.add_space(8.0);
                             let is_active = field_opt.is_some_and(|f| self.sort_field == f);
-                            let btn = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new(label)
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(header_title)
                                         .size(12.0)
                                         .strong()
                                         .color(if is_active {
@@ -2316,7 +2347,7 @@ impl SearchApp {
                                             p.text_secondary
                                         }),
                                 )
-                                .frame(false),
+                                .sense(egui::Sense::hover()),
                             );
                             if is_active {
                                 paint_sort_chevron(
@@ -2325,12 +2356,32 @@ impl SearchApp {
                                     p.text_muted,
                                 );
                             }
-                            if let Some(field) = field_opt {
-                                if btn.clicked() {
-                                    self.toggle_sort(field);
-                                }
-                            }
                         });
+                        if let Some(field) = field_opt {
+                            if hdr_resp.clicked() {
+                                self.toggle_sort(field);
+                            }
+                            if field == IpcSortField::Size {
+                                hdr_resp.context_menu(|ui| {
+                                    ui.label(egui::RichText::new("Size Display Unit").strong().size(11.5));
+                                    ui.separator();
+                                    let mut picked = None;
+                                    for unit in SizeDisplayUnit::ALL {
+                                        if ui
+                                            .selectable_label(self.config.size_unit == unit, unit.label())
+                                            .clicked()
+                                        {
+                                            picked = Some(unit);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if let Some(u) = picked {
+                                        self.config.size_unit = u;
+                                        self.config.save();
+                                    }
+                                });
+                            }
+                        }
                     });
                 }
             })
@@ -2429,7 +2480,7 @@ impl SearchApp {
                         ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(8.0);
-                            let sz = format_size(r.size, r.is_dir);
+                            let sz = format_size_with_unit(r.size, r.is_dir, self.config.size_unit);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(sz).size(12.0).color(p.text_secondary),
@@ -2724,14 +2775,18 @@ impl SearchApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(8.0);
                                 ui.label(
-                                    egui::RichText::new(format_size(used, false))
-                                        .size(12.0)
-                                        .strong()
-                                        .color(p.text_primary),
+                                    egui::RichText::new(format_size_with_unit(
+                                        used,
+                                        false,
+                                        self.config.size_unit,
+                                    ))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(p.text_primary),
                                 )
                                 .on_hover_text(format!(
                                     "Indexed user/system files: {}",
-                                    format_size(item.size, false)
+                                    format_size_with_unit(item.size, false, self.config.size_unit)
                                 ));
                             });
                         });
@@ -2740,7 +2795,11 @@ impl SearchApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(8.0);
                                 let free_str = if has_cap {
-                                    format_size(item.volume_free_bytes, false)
+                                    format_size_with_unit(
+                                        item.volume_free_bytes,
+                                        false,
+                                        self.config.size_unit,
+                                    )
                                 } else {
                                     "-".into()
                                 };
@@ -2756,7 +2815,11 @@ impl SearchApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(8.0);
                                 let cap_str = if has_cap {
-                                    format_size(item.volume_total_bytes, false)
+                                    format_size_with_unit(
+                                        item.volume_total_bytes,
+                                        false,
+                                        self.config.size_unit,
+                                    )
                                 } else {
                                     "-".into()
                                 };
@@ -2789,7 +2852,7 @@ impl SearchApp {
                                 shell::open_item(&item.full_path);
                                 ui.close_menu();
                             }
-                            if ui.button("Open Path").clicked() {
+                            if ui.button("Show in File Explorer").clicked() {
                                 shell::reveal_in_explorer(&item.full_path);
                                 ui.close_menu();
                             }
@@ -2911,9 +2974,13 @@ impl SearchApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(8.0);
                                 ui.label(
-                                    egui::RichText::new(format_size(item.size, false))
-                                        .size(12.0)
-                                        .color(p.text_primary),
+                                    egui::RichText::new(format_size_with_unit(
+                                        item.size,
+                                        false,
+                                        self.config.size_unit,
+                                    ))
+                                    .size(12.0)
+                                    .color(p.text_primary),
                                 );
                             });
                         });
@@ -2939,7 +3006,7 @@ impl SearchApp {
                                 shell::open_item(&item.full_path);
                                 ui.close_menu();
                             }
-                            if ui.button("Open Path").clicked() {
+                            if ui.button("Show in File Explorer").clicked() {
                                 shell::reveal_in_explorer(&item.full_path);
                                 ui.close_menu();
                             }
@@ -3128,7 +3195,7 @@ impl SearchApp {
                                                 self.delete_targets =
                                                     vec![(full.clone(), item.name.clone())];
                                             }
-                                            if ui.small_button("Reveal").clicked() {
+                                            if ui.small_button("Show in File Explorer").clicked() {
                                                 shell::reveal_in_explorer(&full);
                                             }
                                             if ui.small_button("Open").clicked() {
@@ -3814,12 +3881,29 @@ impl SearchApp {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    if ui
-                        .checkbox(&mut self.config.show_ext_col, "Show Extension column (Ext)")
-                        .changed()
-                    {
-                        save_cfg = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .checkbox(&mut self.config.show_ext_col, "Show Extension column (Ext)")
+                            .changed()
+                        {
+                            save_cfg = true;
+                        }
+                        ui.add_space(14.0);
+                        ui.label("Size unit:");
+                        egui::ComboBox::from_id_salt("opt_size_unit")
+                            .selected_text(self.config.size_unit.label())
+                            .width(145.0)
+                            .show_ui(ui, |ui| {
+                                for unit in SizeDisplayUnit::ALL {
+                                    if ui
+                                        .selectable_value(&mut self.config.size_unit, unit, unit.label())
+                                        .changed()
+                                    {
+                                        save_cfg = true;
+                                    }
+                                }
+                            });
+                    });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Manage Excludes...").clicked() {
@@ -3999,7 +4083,7 @@ impl SearchApp {
                                 for (k, v) in [
                                     ("foo bar | baz !tmp", "AND (space), OR (|), NOT (!), grouping (...)"),
                                     ("ext:rs;toml;pdf", "Match one or more file extensions"),
-                                    ("size:>50mb  size:<1kb", "File size filter (b, kb, mb, gb, tb)"),
+                                    ("size:>50mb  size:>1pb", "Size filter (b, kb..eb, pib/eib, bit/kbit..ebit)"),
                                     ("dm:today  dm:2026-01-01", "Modified date (today, yesterday, thisweek, YYYY-MM-DD)"),
                                     ("path:projects", "Match substring in full path"),
                                     ("file: / dir:", "Match files only / folders only"),
@@ -4209,7 +4293,7 @@ fn context_menu_items(ui: &mut egui::Ui, name: &str, full_path: &str) -> Option<
         shell::open_item(full_path);
         ui.close_menu();
     }
-    if ui.button("Open Path").clicked() {
+    if ui.button("Show in File Explorer").clicked() {
         shell::reveal_in_explorer(full_path);
         ui.close_menu();
     }

@@ -469,6 +469,33 @@ pre {
   color: var(--text-secondary);
 }
 
+/* FAQ / AEO */
+.faq-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.faq-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 18px 20px;
+  background: var(--bg-card);
+}
+
+.faq-item h3 {
+  margin: 0 0 8px;
+  font-size: 15.5px;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.faq-item p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
 /* Legal pages */
 .legal-wrap {
   max-width: 820px;
@@ -527,7 +554,7 @@ footer {
   .facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .grid-3, .dl-cards {
+  .grid-3, .dl-cards, .faq-list {
     grid-template-columns: 1fr;
   }
   .nav {

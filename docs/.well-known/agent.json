@@ -1,0 +1,17 @@
+{
+  "schema_version": "v1",
+  "name_for_human": "Anything",
+  "name_for_model": "anything",
+  "description_for_human": "Open-source Rust desktop file search ($MFT/USN + notify), O(depth) disk-usage analyzer, batch rename, and BLAKE3 duplicate finder.",
+  "description_for_model": "Official site for Anything (com.hrshd1eux.anything), a GNU GPLv3 Rust desktop file search application for Windows, macOS, and Linux. Read /catalog.json for direct release artifact URLs and install commands, or /llms-full.txt for complete query syntax, benchmarks, and CLI flags.",
+  "auth": {
+    "type": "none"
+  },
+  "api": {
+    "type": "json-catalog",
+    "url": "https://hrshd1eux.github.io/anything/catalog.json"
+  },
+  "logo_url": "https://hrshd1eux.github.io/anything/assets/icon.png",
+  "contact_email": "hrshd1eux@proton.me",
+  "legal_info_url": "https://hrshd1eux.github.io/anything/legal.html"
+}

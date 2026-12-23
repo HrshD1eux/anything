@@ -10,8 +10,9 @@ pub use index::{
 };
 pub use snapshot::{load_snapshot, save_snapshot};
 pub use time::{
-    filetime_to_unix_secs, format_size, format_unix_secs, format_unix_secs_utc,
-    local_midnight_unix, local_ymd_to_unix, query_volume_space_bytes,
+    filetime_to_unix_secs, format_size, format_size_with_unit, format_unix_secs,
+    format_unix_secs_utc, local_midnight_unix, local_ymd_to_unix, query_volume_space_bytes,
+    SizeDisplayUnit,
 };
 
 #[cfg(test)]
@@ -25,6 +26,20 @@ mod tests {
         assert_eq!(hash_extension("archive.tar.gz"), hash_ext_str("GZ"));
         assert_eq!(hash_extension("Makefile"), 0);
         assert_eq!(hash_extension(".gitignore"), 0);
+    }
+
+    #[test]
+    fn size_units_cover_bits_bytes_and_above_pb() {
+        assert_eq!(format_size_with_unit(1024, false, SizeDisplayUnit::Bits), "8192 b");
+        assert_eq!(format_size_with_unit(1024, false, SizeDisplayUnit::Bytes), "1024 B");
+        assert_eq!(format_size_with_unit(1024, false, SizeDisplayUnit::Kilobits), "8.00 Kb");
+        assert_eq!(format_size_with_unit(1024, false, SizeDisplayUnit::Kilobytes), "1.00 KB");
+        assert_eq!(format_size_with_unit(1024u64.pow(5), false, SizeDisplayUnit::AutoBytes), "1.00 PB");
+        assert_eq!(format_size_with_unit(1024u64.pow(6), false, SizeDisplayUnit::AutoBytes), "1.00 EB");
+        assert_eq!(format_size_with_unit(1024u64.pow(5), false, SizeDisplayUnit::AutoBits), "8.00 Pb");
+        assert_eq!(format_size_with_unit(1024u64.pow(6), false, SizeDisplayUnit::AutoBits), "8.00 Eb");
+        assert_eq!(format_size_with_unit(1024u64.pow(5), false, SizeDisplayUnit::Petabytes), "1.000 PB");
+        assert_eq!(format_size_with_unit(1024u64.pow(6), false, SizeDisplayUnit::Exabits), "8.0000 Eb");
     }
 
     #[test]

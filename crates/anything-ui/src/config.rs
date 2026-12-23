@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use anything_core::SizeDisplayUnit;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind {
     Light,
@@ -115,6 +117,7 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub excludes_enabled: bool,
     pub show_ext_col: bool,
+    pub size_unit: SizeDisplayUnit,
     pub excludes: Vec<String>,
     pub custom_filters: Vec<CustomFilter>,
     pub bookmarks: Vec<Bookmark>,
@@ -128,6 +131,7 @@ impl Default for AppConfig {
             always_on_top: false,
             excludes_enabled: true,
             show_ext_col: false,
+            size_unit: SizeDisplayUnit::AutoBytes,
             excludes: default_excludes(),
             custom_filters: default_custom_filters(),
             bookmarks: vec![
@@ -197,6 +201,7 @@ impl AppConfig {
             always_on_top: false,
             excludes_enabled: true,
             show_ext_col: false,
+            size_unit: SizeDisplayUnit::AutoBytes,
             excludes: Vec::new(),
             custom_filters: Vec::new(),
             bookmarks: Vec::new(),
@@ -219,6 +224,7 @@ impl AppConfig {
                 "always_on_top" => cfg.always_on_top = v.trim() == "true",
                 "excludes_enabled" => cfg.excludes_enabled = v.trim() != "false",
                 "show_ext_col" => cfg.show_ext_col = v.trim() == "true",
+                "size_unit" => cfg.size_unit = SizeDisplayUnit::from_str_lossy(v),
                 "exclude" => {
                     saw_excludes = true;
                     let val = v.trim();
@@ -277,6 +283,7 @@ impl AppConfig {
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
         out.push_str(&format!("excludes_enabled={}\n", self.excludes_enabled));
         out.push_str(&format!("show_ext_col={}\n", self.show_ext_col));
+        out.push_str(&format!("size_unit={}\n", self.size_unit.id_str()));
         for e in &self.excludes {
             out.push_str(&format!("exclude={}\n", e.replace('\n', "")));
         }

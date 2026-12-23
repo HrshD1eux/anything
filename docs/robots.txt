@@ -1,0 +1,40 @@
+User-agent: *
+Allow: /
+
+# Answer / Generative / Agentic Engine Crawlers
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Anthropic-AI
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+User-agent: Amazonbot
+Allow: /
+
+Sitemap: https://hrshd1eux.github.io/anything/sitemap.xml
+# LLMs & Agent Discovery: https://hrshd1eux.github.io/anything/llms.txt
+# Agent Catalog JSON: https://hrshd1eux.github.io/anything/catalog.json

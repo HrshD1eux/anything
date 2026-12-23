@@ -645,22 +645,64 @@ fn parse_cmp_prefix(s: &str) -> (CmpOp, &str) {
 
 fn parse_size_filter(raw: &str) -> Option<(CmpOp, u64)> {
     let (op, rest) = parse_cmp_prefix(raw.trim());
-    let lower = rest.to_ascii_lowercase();
-    let (num_str, mult) = if let Some(n) = lower.strip_suffix("tb") {
-        (n, 1024u64.pow(4))
-    } else if let Some(n) = lower.strip_suffix("gb") {
-        (n, 1024u64.pow(3))
-    } else if let Some(n) = lower.strip_suffix("mb") {
-        (n, 1024u64.pow(2))
-    } else if let Some(n) = lower.strip_suffix("kb") {
-        (n, 1024u64)
+    let lower = rest.trim().to_ascii_lowercase();
+    // Explicit bit units (`bit`, `kbit`, `mbit`, `gbit`, `tbit`, `pbit`, `ebit`) plus byte units
+    // up through Exabytes / Zetta/Yotta (`kb`..`eb`, `kib`..`eib`). Case-insensitive `kb`/`mb`/`gb`/`tb`/`pb`/`eb`
+    // stays byte-scaled for compatibility with standard query syntax.
+    let (num_str, mult_u128, is_bits): (&str, u128, bool) = if let Some(n) = lower.strip_suffix("ebit") {
+        (n, 1024u128.pow(6), true)
+    } else if let Some(n) = lower.strip_suffix("pbit") {
+        (n, 1024u128.pow(5), true)
+    } else if let Some(n) = lower.strip_suffix("tbit") {
+        (n, 1024u128.pow(4), true)
+    } else if let Some(n) = lower.strip_suffix("gbit") {
+        (n, 1024u128.pow(3), true)
+    } else if let Some(n) = lower.strip_suffix("mbit") {
+        (n, 1024u128.pow(2), true)
+    } else if let Some(n) = lower.strip_suffix("kbit") {
+        (n, 1024u128, true)
+    } else if let Some(n) = lower.strip_suffix("bits").or_else(|| lower.strip_suffix("bit")) {
+        (n, 1, true)
+    } else if let Some(n) = lower.strip_suffix("eib").or_else(|| lower.strip_suffix("eb")) {
+        (n, 1024u128.pow(6), false)
+    } else if let Some(n) = lower.strip_suffix("pib").or_else(|| lower.strip_suffix("pb")) {
+        (n, 1024u128.pow(5), false)
+    } else if let Some(n) = lower.strip_suffix("tib").or_else(|| lower.strip_suffix("tb")) {
+        (n, 1024u128.pow(4), false)
+    } else if let Some(n) = lower.strip_suffix("gib").or_else(|| lower.strip_suffix("gb")) {
+        (n, 1024u128.pow(3), false)
+    } else if let Some(n) = lower.strip_suffix("mib").or_else(|| lower.strip_suffix("mb")) {
+        (n, 1024u128.pow(2), false)
+    } else if let Some(n) = lower.strip_suffix("kib").or_else(|| lower.strip_suffix("kb")) {
+        (n, 1024u128, false)
+    } else if let Some(n) = lower.strip_suffix("bytes").or_else(|| lower.strip_suffix("byte")) {
+        (n, 1, false)
     } else if let Some(n) = lower.strip_suffix('b') {
-        (n, 1)
+        (n, 1, false)
+    } else if let Some(n) = lower.strip_suffix('e') {
+        (n, 1024u128.pow(6), false)
+    } else if let Some(n) = lower.strip_suffix('p') {
+        (n, 1024u128.pow(5), false)
+    } else if let Some(n) = lower.strip_suffix('t') {
+        (n, 1024u128.pow(4), false)
+    } else if let Some(n) = lower.strip_suffix('g') {
+        (n, 1024u128.pow(3), false)
+    } else if let Some(n) = lower.strip_suffix('m') {
+        (n, 1024u128.pow(2), false)
+    } else if let Some(n) = lower.strip_suffix('k') {
+        (n, 1024u128, false)
     } else {
-        (lower.as_str(), 1)
+        (lower.as_str(), 1, false)
     };
     let val: f64 = num_str.trim().parse().ok()?;
-    Some((op, (val * mult as f64) as u64))
+    let scaled = val * (mult_u128 as f64);
+    let bytes_f = if is_bits { scaled / 8.0 } else { scaled };
+    let bytes = if bytes_f >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        bytes_f.max(0.0).round() as u64
+    };
+    Some((op, bytes))
 }
 
 fn parse_date_filter(raw: &str, now_secs: i64) -> Option<(CmpOp, i64)> {
