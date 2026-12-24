@@ -35,7 +35,8 @@ Automated releases on `main` use Conventional Commits in `scripts/bump-version.p
 Anything stores UI translation strings as flat key-value UTF-8 JSON under `crates/anything-ui/locales/`:
 
 - Source catalog: `crates/anything-ui/locales/en.json`
-- Online Web Translator (no Git setup required): **[hrshd1eux.github.io/anything/translate.html](https://hrshd1eux.github.io/anything/translate.html)**
+- Hosted Weblate (Libre translation platform): **[hosted.weblate.org/engage/anything](https://hosted.weblate.org/engage/anything/)**
+- Online Web Translator (direct browser JSON editor): **[hrshd1eux.github.io/anything/translate.html](https://hrshd1eux.github.io/anything/translate.html)**
 
 ### Translation Rules
 

@@ -1,6 +1,6 @@
 # Anything
 
-[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/anything/) [![Translate UI](https://img.shields.io/badge/Translate_UI-Web_Editor-2563eb)](https://hrshd1eux.github.io/anything/translate.html)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/anything/) [![Translate UI](https://img.shields.io/badge/Translate_UI-Web_Editor-2563eb)](https://hrshd1eux.github.io/anything/translate.html) [![Translation status](https://hosted.weblate.org/widget/anything/desktop-ui/svg-badge.svg)](https://hosted.weblate.org/engage/anything/)
 
 Fast, open-source desktop file search, disk-usage analyzer, and duplicate finder written in Rust — inspired by classic instant NTFS desktop search utilities while adding integrated folder size analysis, content search, fuzzy matching, and `BLAKE3` duplicate verification.
 
@@ -141,6 +141,14 @@ cargo build --release --workspace
 ./target/release/anything --walk /path/to/folder
 ./target/release/anything-cli --walk /path/to/folder "ext:rs anything-query"
 ```
+
+---
+
+## Translations
+
+Anything uses **[Hosted Weblate](https://hosted.weblate.org/engage/anything/)** (alongside our zero-signup [web translation editor](https://hrshd1eux.github.io/anything/translate.html)) to manage UI translations under `crates/anything-ui/locales/`:
+
+[![Translation status](https://hosted.weblate.org/widget/anything/desktop-ui/multi-auto.svg)](https://hosted.weblate.org/engage/anything/)
 
 ---
 
