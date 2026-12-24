@@ -17,6 +17,10 @@ mod imp {
         OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_LINK,
         DROPEFFECT_MOVE,
     };
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
     use windows::Win32::UI::Shell::{
         ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop, SHFileOperationW,
         SetCurrentProcessExplicitAppUserModelID, ShellExecuteExW, ShellExecuteW, DROPFILES,
@@ -272,6 +276,92 @@ mod imp {
             Ok(())
         }
     }
+
+    const CTX_KEY_DIR: &str = r"Software\Classes\Directory\shell\SearchWithAnything";
+    const CTX_KEY_BG: &str = r"Software\Classes\Directory\Background\shell\SearchWithAnything";
+
+    pub fn is_explorer_menu_enabled() -> bool {
+        let key_w = to_wide(CTX_KEY_DIR);
+        let mut hkey = HKEY::default();
+        let err = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key_w.as_ptr()),
+                Some(0),
+                KEY_READ,
+                &mut hkey,
+            )
+        };
+        if err.is_ok() {
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+        let subkey_w = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_w.as_ptr()),
+                Some(0),
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut hkey,
+                None,
+            )
+            .ok()
+            .map_err(|e| e.to_string())?;
+            let val_w = value_name.map(to_wide);
+            let data_w = to_wide(data);
+            let bytes = std::slice::from_raw_parts(
+                data_w.as_ptr() as *const u8,
+                data_w.len() * std::mem::size_of::<u16>(),
+            );
+            let res = RegSetValueExW(
+                hkey,
+                val_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+                Some(0),
+                REG_SZ,
+                Some(bytes),
+            );
+            let _ = RegCloseKey(hkey);
+            res.ok().map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn set_explorer_menu_enabled(enabled: bool) -> Result<(), String> {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe_s = exe.to_string_lossy();
+            let icon_val = format!("\"{exe_s}\",0");
+            for (root, arg_var) in [(CTX_KEY_DIR, "%1"), (CTX_KEY_BG, "%V")] {
+                reg_set_sz(root, None, "Search with Anything")?;
+                reg_set_sz(root, Some("Icon"), &icon_val)?;
+                let cmd_key = format!(r"{root}\command");
+                let cmd_val = format!("\"{exe_s}\" --new-window --folder \"{arg_var}\"");
+                reg_set_sz(&cmd_key, None, &cmd_val)?;
+            }
+            Ok(())
+        } else {
+            for root in [CTX_KEY_DIR, CTX_KEY_BG] {
+                let key_w = to_wide(root);
+                let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key_w.as_ptr())) };
+                // Ignore ERROR_FILE_NOT_FOUND (2) if already removed.
+                if err.is_err() && err.0 != 2 {
+                    return err.ok().map_err(|e| e.to_string());
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -388,6 +478,14 @@ mod imp {
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn is_explorer_menu_enabled() -> bool {
+        false
+    }
+
+    pub fn set_explorer_menu_enabled(_enabled: bool) -> Result<(), String> {
+        Err("Explorer context menu integration is Windows-only.".into())
     }
 }
 

@@ -262,7 +262,7 @@ pub fn apply_usn_batch(
             let parent_id_opt = idx
                 .frn_maps
                 .get(volume_id as usize)
-                .and_then(|m| m.get(&rec.parent_frn).copied());
+                .and_then(|m| m.get(rec.parent_frn));
             let parent_id = parent_id_opt.unwrap_or(NO_PARENT);
 
             if reason & USN_REASON_FILE_DELETE != 0 {
@@ -332,7 +332,7 @@ pub fn apply_usn_batch(
                     pending_meta_refresh.push(id);
                 }
             } else if reason & USN_REASON_FILE_CREATE != 0 {
-                if !idx.frn_maps[volume_id as usize].contains_key(&rec.frn) && !rec.name.is_empty() {
+                if !idx.frn_maps[volume_id as usize].contains_key(rec.frn) && !rec.name.is_empty() {
                     let flags = attrs_to_flags(rec.file_attrs);
                     let mtime = filetime_to_unix_secs(rec.timestamp_ft);
                     let id = idx.insert_entry(
@@ -519,7 +519,7 @@ mod tests {
         assert!(idx.is_live(l2));
         assert_eq!(idx.name(l2), "two.txt");
         assert_eq!(idx.volumes[0].next_usn, 999);
-        let v3_id = *idx.frn_maps[0].get(&41).expect("v3 file inserted");
+        let v3_id = idx.frn_maps[0].get(41).expect("v3 file inserted");
         assert_eq!(idx.name(v3_id), "v3file.rs");
         assert_eq!(idx.parents[v3_id as usize], d2);
     }

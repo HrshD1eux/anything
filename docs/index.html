@@ -87,10 +87,10 @@
         "featureList": [
           "Parallelized Windows raw NTFS $MFT cold indexing and live USN Change Journal updates",
           "Cross-platform live directory watching via ReadDirectoryChangesW, macOS FSEvents, and Linux inotify",
-          "GUI + terminal (--du / ncdu) O(depth) Disk Usage analyzer with OS Total/Used/Free drive capacity",
-          "Multi-mode Duplicate Finder with Size/Name, Fuzzy Name, perceptual dHash Similar Images, and BLAKE3 verification",
-          "Lock-free UTF-8 and UTF-16 content: search and width:/height: image header filters skipping cloud placeholders",
-          "Batch multi-rename (F2) with regex, counters, Ctrl+Z undo, and .efu File List viewer (Ctrl+O)",
+          "GUI + terminal (--du / ncdu) O(depth) Disk Usage analyzer with OS Total/Used/Free drive capacity and ncdu JSON v1 -o/-f export/import",
+          "Multi-mode Duplicate Finder with Size/Name, Fuzzy Name, perceptual dHash Similar Images, Audio Tags (ID3v2/FLAC/Ogg/MP4), and BLAKE3 verification",
+          "Lock-free UTF-8/UTF-16 content: search, scoped trigram content index, and width:/height: filters skipping cloud placeholders",
+          "Multi-tab search (Ctrl+T/Ctrl+W), toggleable columns, portable mode, batch multi-rename (F2) with Ctrl+Z undo, and .efu File List viewer (Ctrl+O)",
           "Opt-in loopback-hardened HTTP/JSON web search (--http) and ETP/FTP (--etp) servers"
         ],
         "offers": {
@@ -136,7 +136,7 @@
             "name": "How much RAM does Anything use?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "After removing duplicate lowercase arenas, splitting padded name spans, replacing unconditional per-entry disk-size arrays with sparse overrides, and calling shrink_to_fit(), Anything measures 82.35 bytes per entry (on 50,001 entries), projecting ~471 MB at 6 million NTFS objects including parent/sibling trees for instant O(depth) Disk Usage deltas."
+              "text": "Using a compact SoA index with paged FrnTable buckets, 32-bit size/timestamp arrays with >4 GiB overrides, and shrink_to_fit(), Anything measures 60.27 bytes per entry (on 50,001 entries), projecting ~345 MB at 6 million NTFS objects while keeping parent/sibling trees for instant O(depth) Disk Usage deltas."
             }
           },
           {
@@ -320,9 +320,9 @@
           </table>
         </div>
 
-        <div class="note-box">
+          <div class="note-box">
           <strong>Honest Engineering Trade-Offs:</strong>
-          After splitting padded name spans, using sparse disk-size overrides, and trimming capacity (<code class="mono">shrink_to_fit()</code>), <code class="mono">anything-core</code> measures <strong>82.35 B/entry</strong> (~471 MB projected for 6M NTFS objects, storing parent/sibling links for instant O(depth) Disk Usage deltas — still ~1.5x compact Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
+          Using a paged <code class="mono">FrnTable</code>, 32-bit clamped size/timestamp vectors with sparse &gt;4 GiB overrides, and <code class="mono">shrink_to_fit()</code>, <code class="mono">anything-core</code> measures <strong>60.27 B/entry</strong> (~345 MB projected for 6M NTFS objects, including parent/sibling links for O(depth) Disk Usage deltas — competitive with classic Win32 C tools). Live file watching runs natively via USN Journal + <code class="mono">ReadDirectoryChangesW</code> on Windows and <code class="mono">notify</code> (<code class="mono">FSEvents</code> / <code class="mono">inotify</code>) on macOS &amp; Linux. Windows binaries carry a self-issued Authenticode cert until replaced by a commercial OV/EV or Apple Developer ID cert.
         </div>
       </div>
     </section>
@@ -428,7 +428,7 @@ cargo test --workspace</code></pre>
           </article>
           <article class="faq-item">
             <h3>How much RAM does Anything use?</h3>
-            <p>After splitting padded name spans and trimming vector slack via <code class="mono">shrink_to_fit()</code>, <code class="mono">anything-core</code> uses <strong>90.35 B/entry</strong> (measured on 50,001 entries), or roughly <strong>517 MB projected at 6 million NTFS objects</strong> including logical sizes, physical on-disk allocation sizes, and parent-child folder links.</p>
+            <p>With paged <code class="mono">FrnTable</code> buckets, 32-bit size/timestamp storage with sparse &gt;4 GiB overrides, and <code class="mono">shrink_to_fit()</code>, <code class="mono">anything-core</code> uses <strong>60.27 B/entry</strong> (measured on 50,001 entries), or roughly <strong>345 MB projected at 6 million NTFS objects</strong> including parent-child folder links.</p>
           </article>
           <article class="faq-item">
             <h3>Does Anything collect telemetry or download OneDrive files?</h3>

@@ -5,7 +5,7 @@ use anything_query::{
 };
 
 pub const PIPE_NAME: &str = r"\\.\pipe\anything";
-pub const IPC_PROTOCOL_VERSION: u32 = 5;
+pub const IPC_PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IpcSearchModes {
@@ -43,6 +43,7 @@ pub enum IpcDupeMode {
     SameSizeOnly,
     FuzzyName,
     SimilarImages,
+    AudioTags,
     ExactBlake3,
 }
 
@@ -59,6 +60,7 @@ impl From<IpcDupeMode> for DupeMode {
             IpcDupeMode::SameSizeOnly => DupeMode::SameSizeOnly,
             IpcDupeMode::FuzzyName => DupeMode::FuzzyName,
             IpcDupeMode::SimilarImages => DupeMode::SimilarImages,
+            IpcDupeMode::AudioTags => DupeMode::AudioTags,
             IpcDupeMode::ExactBlake3 => DupeMode::ExactBlake3,
         }
     }
@@ -164,6 +166,10 @@ pub enum IpcRequest {
     SetIncludes {
         paths: Vec<String>,
     },
+    GetContentRoots,
+    SetContentRoots {
+        paths: Vec<String>,
+    },
     GetHttpConfig,
     SetHttpConfig {
         enabled: bool,
@@ -186,6 +192,7 @@ pub struct IpcRow {
     pub size: u64,
     pub modified_unix: i64,
     pub is_dir: bool,
+    pub flags: u8,
     pub highlight_spans: Vec<(u16, u16)>,
 }
 
@@ -198,6 +205,7 @@ impl From<ResultRow> for IpcRow {
             size: r.size,
             modified_unix: r.modified_unix,
             is_dir: r.is_dir,
+            flags: r.flags,
             highlight_spans: r.highlight_spans,
         }
     }
@@ -303,6 +311,10 @@ pub enum IpcResponse {
     Includes {
         paths: Vec<String>,
         added_entries: usize,
+    },
+    ContentRoots {
+        paths: Vec<String>,
+        indexed_files: usize,
     },
     Exported {
         exported_count: usize,

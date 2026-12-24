@@ -8,9 +8,9 @@ use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
 
 use crate::arena::StringArena;
-use crate::index::{FolderDeltaBatch, FolderDeltaLog, SearchIndex, VolumeInfo};
+use crate::index::{FolderDeltaBatch, FolderDeltaLog, FrnTable, SearchIndex, VolumeInfo};
 
-const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX06";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX07";
 
 #[derive(Archive, Serialize, Deserialize)]
 struct IndexSnapshot {
@@ -21,9 +21,10 @@ struct IndexSnapshot {
     parents: Vec<u32>,
     first_child: Vec<u32>,
     next_sibling: Vec<u32>,
-    sizes: Vec<u64>,
+    sizes_lo: Vec<u32>,
+    large_size_pairs: Vec<(u32, u64)>,
     disk_override_pairs: Vec<(u32, u64)>,
-    modified: Vec<i64>,
+    modified: Vec<u32>,
     flags: Vec<u8>,
     volume_ids: Vec<u16>,
     ext_hashes: Vec<u32>,
@@ -43,13 +44,19 @@ pub fn save_snapshot(index: &SearchIndex, path: &Path) -> Result<()> {
     let frn_pairs = index
         .frn_maps
         .iter()
-        .map(|m| m.iter().map(|(&k, &v)| (k, v)).collect())
+        .map(|m| m.iter().collect())
         .collect();
 
     let extra_hardlink_pairs = index
         .extra_hardlinks
         .iter()
         .map(|m| m.iter().map(|(&k, v)| (k, v.clone())).collect())
+        .collect();
+
+    let large_size_pairs = index
+        .large_size_overrides
+        .iter()
+        .map(|(&k, &v)| (k, v))
         .collect();
 
     let disk_override_pairs = index
@@ -66,7 +73,8 @@ pub fn save_snapshot(index: &SearchIndex, path: &Path) -> Result<()> {
         parents: index.parents.clone(),
         first_child: index.first_child.clone(),
         next_sibling: index.next_sibling.clone(),
-        sizes: index.sizes.clone(),
+        sizes_lo: index.sizes_lo.clone(),
+        large_size_pairs,
         disk_override_pairs,
         modified: index.modified.clone(),
         flags: index.flags.clone(),
@@ -115,7 +123,13 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
     let frn_maps = snapshot
         .frn_pairs
         .into_iter()
-        .map(|pairs| pairs.into_iter().collect::<FxHashMap<u64, u32>>())
+        .map(|pairs| {
+            let mut tbl = FrnTable::default();
+            for (k, v) in pairs {
+                tbl.insert(k, v);
+            }
+            tbl
+        })
         .collect();
 
     let extra_hardlinks = snapshot
@@ -123,6 +137,9 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         .into_iter()
         .map(|pairs| pairs.into_iter().collect::<FxHashMap<u64, Vec<u32>>>())
         .collect();
+
+    let large_size_overrides: FxHashMap<u32, u64> =
+        snapshot.large_size_pairs.into_iter().collect();
 
     let disk_size_overrides: FxHashMap<u32, u64> =
         snapshot.disk_override_pairs.into_iter().collect();
@@ -135,7 +152,8 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         parents: snapshot.parents,
         first_child: snapshot.first_child,
         next_sibling: snapshot.next_sibling,
-        sizes: snapshot.sizes,
+        sizes_lo: snapshot.sizes_lo,
+        large_size_overrides,
         disk_size_overrides,
         modified: snapshot.modified,
         flags: snapshot.flags,

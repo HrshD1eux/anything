@@ -5,8 +5,8 @@ pub mod time;
 
 pub use arena::{NameSpan, StringArena};
 pub use index::{
-    EntryFlags, FolderDeltaBatch, FolderDeltaLog, SearchIndex, VolumeInfo, FLAG_DELETED, FLAG_DIR,
-    FLAG_DISK_OVERRIDE, FLAG_HIDDEN, FLAG_SYSTEM, NO_PARENT,
+    EntryFlags, FolderDeltaBatch, FolderDeltaLog, FrnTable, SearchIndex, VolumeInfo, FLAG_DELETED,
+    FLAG_DIR, FLAG_DISK_OVERRIDE, FLAG_HIDDEN, FLAG_LARGE_SIZE, FLAG_SYSTEM, NO_PARENT,
 };
 pub use snapshot::{load_snapshot, save_snapshot};
 pub use time::{
@@ -99,17 +99,20 @@ mod tests {
         });
         let root = idx.insert_entry(vol, Some(5), NO_PARENT, ".", 0, 0, FLAG_DIR);
         let f = idx.insert_entry(vol, Some(99), root, "Cargo.toml", 512, 1_700_000_000, 0);
+        let big_sz = 6 * 1024 * 1024 * 1024u64;
+        let big = idx.insert_entry(vol, Some(100), root, "vm.vhdx", big_sz, 1_700_000_000, 0);
 
         let tmp = std::env::temp_dir().join("anything_core_snapshot_test.bin");
         save_snapshot(&idx, &tmp).expect("save snapshot");
         let loaded = load_snapshot(&tmp).expect("load snapshot");
         let _ = std::fs::remove_file(&tmp);
 
-        assert_eq!(loaded.live_count, 2);
+        assert_eq!(loaded.live_count, 3);
         assert_eq!(loaded.volumes[0].journal_id, 77);
         assert_eq!(loaded.name(f), "Cargo.toml");
-        assert_eq!(loaded.sizes[f as usize], 512);
-        assert_eq!(loaded.frn_maps[0].get(&99), Some(&f));
+        assert_eq!(loaded.entry_size(f), 512);
+        assert_eq!(loaded.entry_size(big), big_sz);
+        assert_eq!(loaded.frn_maps[0].get(99), Some(f));
     }
 
     #[test]
@@ -148,7 +151,7 @@ mod tests {
         idx.remove_hardlink(vol, 50, Some(d1), Some("linkA.dll"));
         assert!(!idx.is_live(h1));
         assert!(idx.is_live(h2));
-        assert_eq!(idx.frn_maps[0].get(&50), Some(&h2));
+        assert_eq!(idx.frn_maps[0].get(50), Some(h2));
 
         // Rename triggers dead bytes; compact_arenas reclaims them cleanly.
         let before_bytes = idx.names.byte_len();

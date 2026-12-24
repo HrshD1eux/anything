@@ -90,6 +90,7 @@ pub struct ResultRow {
     pub size: u64,
     pub modified_unix: i64,
     pub is_dir: bool,
+    pub flags: u8,
     pub highlight_spans: Vec<(u16, u16)>,
 }
 
@@ -230,6 +231,32 @@ pub fn execute_query_ids_with_lock(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn execute_query_ids_with_lock_and_content(
+    lock: &RwLock<SearchIndex>,
+    query: &str,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    fuzzy_mode: bool,
+    modes: SearchModes,
+    excludes: &[String],
+    content_index: Option<&crate::content_index::ScopedContentIndex>,
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
+    execute_query_ids_with_lock_cap_and_content(
+        lock,
+        query,
+        sort_field,
+        sort_dir,
+        fuzzy_mode,
+        modes,
+        excludes,
+        MAX_DISPLAY_HITS,
+        content_index,
+        cancel,
+    )
+}
+
 /// Same as `execute_query_ids_with_lock`, with a caller-specified sort/result cap
 /// (`usize::MAX` for unlimited streaming exports).
 #[allow(clippy::too_many_arguments)]
@@ -242,6 +269,33 @@ pub fn execute_query_ids_with_lock_cap(
     modes: SearchModes,
     excludes: &[String],
     max_cap: usize,
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
+    execute_query_ids_with_lock_cap_and_content(
+        lock,
+        query,
+        sort_field,
+        sort_dir,
+        fuzzy_mode,
+        modes,
+        excludes,
+        max_cap,
+        None,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_query_ids_with_lock_cap_and_content(
+    lock: &RwLock<SearchIndex>,
+    query: &str,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    fuzzy_mode: bool,
+    modes: SearchModes,
+    excludes: &[String],
+    max_cap: usize,
+    content_index: Option<&crate::content_index::ScopedContentIndex>,
     cancel: Option<&AtomicBool>,
 ) -> Option<CachedQueryIds> {
     let t0 = Instant::now();
@@ -288,7 +342,7 @@ pub fn execute_query_ids_with_lock_cap(
             .into_iter()
             .map(|(id, score)| {
                 let is_file = idx.flags[id as usize] & FLAG_DIR == 0;
-                let sz = idx.sizes[id as usize];
+                let sz = idx.entry_size(id);
                 let content_ok =
                     is_file && sz > 0 && sz <= MAX_CONTENT_SCAN_BYTES && !content_needles.is_empty();
                 let dims_ok = is_file && need_dims && sz > 8;
@@ -324,6 +378,11 @@ pub fn execute_query_ids_with_lock_cap(
                 content_needles
                     .iter()
                     .map(|(raw, lower, mc)| {
+                        if let Some(ci) = content_index {
+                            if matches!(ci.trigram_prune(&path, lower.as_str()), Some(false)) {
+                                return (lower.clone(), *mc, false);
+                            }
+                        }
                         let needle = if *mc { raw.as_bytes() } else { lower.as_bytes() };
                         (lower.clone(), *mc, file_contains(&path, needle, *mc))
                     })
@@ -736,9 +795,10 @@ pub fn materialize_rows(
                 entry_id: id,
                 name,
                 parent_path: index.parent_path(id),
-                size: index.sizes[idx],
-                modified_unix: index.modified[idx],
+                size: index.entry_size(id),
+                modified_unix: index.modified_unix(id),
                 is_dir: index.flags[idx] & FLAG_DIR != 0,
+                flags: index.flags[idx],
                 highlight_spans,
             }
         })
@@ -817,9 +877,9 @@ fn eval_pred(
             if index.flags[idx] & FLAG_DIR != 0 {
                 return false;
             }
-            cmp_u64(index.sizes[idx], *op, *bytes)
+            cmp_u64(index.entry_size(id), *op, *bytes)
         }
-        FilterPred::Modified { op, unix_secs } => cmp_i64(index.modified[idx], *op, *unix_secs),
+        FilterPred::Modified { op, unix_secs } => cmp_i64(index.modified_unix(id), *op, *unix_secs),
         FilterPred::Substring {
             raw,
             lower,
@@ -907,7 +967,7 @@ fn eval_pred(
             if index.flags[idx] & FLAG_DIR != 0 {
                 index.first_child[idx] == NO_PARENT
             } else {
-                index.sizes[idx] == 0
+                index.entry_size(id) == 0
             }
         }
         FilterPred::ChildCount { op, count } => {
@@ -993,10 +1053,11 @@ fn eval_pred(
                 .map(|(_, _, ok)| *ok)
                 .unwrap_or(false),
             ContentPolicy::InlineDisk => {
-                if index.flags[idx] & FLAG_DIR != 0 || index.sizes[idx] == 0 {
+                let sz = index.entry_size(id);
+                if index.flags[idx] & FLAG_DIR != 0 || sz == 0 {
                     return false;
                 }
-                if index.sizes[idx] > MAX_CONTENT_SCAN_BYTES {
+                if sz > MAX_CONTENT_SCAN_BYTES {
                     return false;
                 }
                 let path = index.full_path(id);
@@ -1073,7 +1134,7 @@ pub fn collect_matching_file_ids(
                 if flags & FLAG_DELETED != 0
                     || flags & FLAG_DIR != 0
                     || index.parents[id] == NO_PARENT
-                    || index.sizes[id] == 0
+                    || index.entry_size(id as u32) == 0
                 {
                     continue;
                 }
@@ -1351,7 +1412,7 @@ fn sort_matches_capped(
         }
         SortField::Size => {
             let cmp = |&a: &u32, &b: &u32| {
-                let ord = index.sizes[a as usize].cmp(&index.sizes[b as usize]);
+                let ord = index.entry_size(a).cmp(&index.entry_size(b));
                 if desc { ord.reverse() } else { ord }
             };
             if ids.len() > cap {
@@ -1362,7 +1423,7 @@ fn sort_matches_capped(
         }
         SortField::Modified => {
             let cmp = |&a: &u32, &b: &u32| {
-                let ord = index.modified[a as usize].cmp(&index.modified[b as usize]);
+                let ord = index.modified_unix(a).cmp(&index.modified_unix(b));
                 if desc { ord.reverse() } else { ord }
             };
             if ids.len() > cap {

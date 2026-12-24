@@ -19,6 +19,7 @@ use egui_extras::{Column, TableBuilder};
 use regex::RegexBuilder;
 use anything_core::{
     format_size, format_size_with_unit, format_unix_secs, SearchIndex, SizeDisplayUnit,
+    FLAG_HIDDEN, FLAG_SYSTEM,
 };
 use anything_ipc::{
     connect_and_send, IpcDiskUsageEntry, IpcDupeMode, IpcDuplicateGroup, IpcExportFormat,
@@ -132,6 +133,10 @@ enum WorkerReq {
     SetIncludes {
         paths: Vec<String>,
     },
+    GetContentRoots,
+    SetContentRoots {
+        paths: Vec<String>,
+    },
     ExportQuery {
         effective_query: String,
         sort_field: IpcSortField,
@@ -191,6 +196,11 @@ enum WorkerResp {
     Includes {
         paths: Vec<String>,
         added_entries: usize,
+        error: Option<String>,
+    },
+    ContentRoots {
+        paths: Vec<String>,
+        indexed_files: usize,
         error: Option<String>,
     },
     Exported {
@@ -333,6 +343,45 @@ struct BatchRenameState {
     case_mode: RenameCaseMode,
 }
 
+#[derive(Clone)]
+struct SearchTab {
+    query: String,
+    type_filter: TypeFilter,
+    active_custom_filter: Option<usize>,
+    fuzzy_mode: bool,
+    search_modes: IpcSearchModes,
+    sort_field: IpcSortField,
+    sort_dir: IpcSortDir,
+    total_hits: usize,
+    elapsed_us: u64,
+    cached_offset: usize,
+    cached_rows: Vec<IpcRow>,
+    selected_idx: Option<usize>,
+    selection_anchor: Option<usize>,
+    selected_rows: BTreeSet<usize>,
+}
+
+impl Default for SearchTab {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            type_filter: TypeFilter::All,
+            active_custom_filter: None,
+            fuzzy_mode: false,
+            search_modes: IpcSearchModes::default(),
+            sort_field: IpcSortField::Name,
+            sort_dir: IpcSortDir::Asc,
+            total_hits: 0,
+            elapsed_us: 0,
+            cached_offset: 0,
+            cached_rows: Vec::new(),
+            selected_idx: Some(0),
+            selection_anchor: Some(0),
+            selected_rows: BTreeSet::new(),
+        }
+    }
+}
+
 struct SearchApp {
     config: AppConfig,
     pal: ThemePalette,
@@ -379,6 +428,13 @@ struct SearchApp {
     new_include_draft: String,
     include_paths: Vec<String>,
     includes_loading: bool,
+    new_content_root_draft: String,
+    content_root_paths: Vec<String>,
+    content_indexed_files: usize,
+    content_roots_loading: bool,
+    explorer_menu_enabled: bool,
+    tabs: Vec<SearchTab>,
+    active_tab: usize,
     export_path_draft: String,
     export_format: ExportFormat,
     export_loading: bool,
@@ -489,11 +545,16 @@ impl SearchApp {
             .to_string_lossy()
             .into_owned();
 
+        let initial_query = launch.initial_query.unwrap_or_default();
+        let initial_tab = SearchTab {
+            query: initial_query.clone(),
+            ..SearchTab::default()
+        };
         let mut app = Self {
             config,
             pal,
             view: launch.initial_view,
-            query: launch.initial_query.unwrap_or_default(),
+            query: initial_query,
             type_filter: TypeFilter::All,
             active_custom_filter: None,
             fuzzy_mode: false,
@@ -531,6 +592,13 @@ impl SearchApp {
             new_include_draft: String::new(),
             include_paths: Vec::new(),
             includes_loading: false,
+            new_content_root_draft: String::new(),
+            content_root_paths: Vec::new(),
+            content_indexed_files: 0,
+            content_roots_loading: false,
+            explorer_menu_enabled: shell::is_explorer_menu_enabled(),
+            tabs: vec![initial_tab],
+            active_tab: 0,
             export_path_draft: default_export,
             export_format: ExportFormat::Csv,
             export_loading: false,
@@ -747,6 +815,94 @@ impl SearchApp {
         }
         self.includes_loading = true;
         let _ = self.req_tx.send(WorkerReq::SetIncludes { paths });
+    }
+
+    fn dispatch_get_content_roots(&mut self) {
+        if self.is_standalone_walk {
+            return;
+        }
+        self.content_roots_loading = true;
+        let _ = self.req_tx.send(WorkerReq::GetContentRoots);
+    }
+
+    fn dispatch_set_content_roots(&mut self, paths: Vec<String>) {
+        if self.is_standalone_walk {
+            return;
+        }
+        self.content_roots_loading = true;
+        let _ = self.req_tx.send(WorkerReq::SetContentRoots { paths });
+    }
+
+    fn save_active_tab_state(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.query = self.query.clone();
+            tab.type_filter = self.type_filter;
+            tab.active_custom_filter = self.active_custom_filter;
+            tab.fuzzy_mode = self.fuzzy_mode;
+            tab.search_modes = self.search_modes;
+            tab.sort_field = self.sort_field;
+            tab.sort_dir = self.sort_dir;
+            tab.total_hits = self.total_hits;
+            tab.elapsed_us = self.elapsed_us;
+            tab.cached_offset = self.cached_offset;
+            tab.cached_rows = self.cached_rows.clone();
+            tab.selected_idx = self.selected_idx;
+            tab.selection_anchor = self.selection_anchor;
+            tab.selected_rows = self.selected_rows.clone();
+        }
+    }
+
+    fn load_tab_state(&mut self, idx: usize) {
+        if let Some(tab) = self.tabs.get(idx).cloned() {
+            self.active_tab = idx;
+            self.query = tab.query;
+            self.type_filter = tab.type_filter;
+            self.active_custom_filter = tab.active_custom_filter;
+            self.fuzzy_mode = tab.fuzzy_mode;
+            self.search_modes = tab.search_modes;
+            self.sort_field = tab.sort_field;
+            self.sort_dir = tab.sort_dir;
+            self.total_hits = tab.total_hits;
+            self.elapsed_us = tab.elapsed_us;
+            self.cached_offset = tab.cached_offset;
+            self.cached_rows = tab.cached_rows;
+            self.selected_idx = tab.selected_idx;
+            self.selection_anchor = tab.selection_anchor;
+            self.selected_rows = tab.selected_rows;
+            self.focus_search = true;
+            self.dispatch_fetch(self.cached_offset);
+        }
+    }
+
+    fn switch_to_tab(&mut self, idx: usize) {
+        if idx == self.active_tab || idx >= self.tabs.len() {
+            return;
+        }
+        self.save_active_tab_state();
+        self.load_tab_state(idx);
+    }
+
+    fn new_tab(&mut self) {
+        self.save_active_tab_state();
+        self.tabs.push(SearchTab::default());
+        let new_idx = self.tabs.len() - 1;
+        self.load_tab_state(new_idx);
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            return;
+        }
+        self.save_active_tab_state();
+        self.tabs.remove(idx);
+        let next_idx = if idx < self.active_tab {
+            self.active_tab - 1
+        } else if idx == self.active_tab {
+            idx.min(self.tabs.len() - 1)
+        } else {
+            self.active_tab
+        };
+        self.load_tab_state(next_idx);
     }
 
     fn dispatch_export_query(&mut self) {
@@ -986,6 +1142,19 @@ impl SearchApp {
                         }
                     }
                 }
+                WorkerResp::ContentRoots {
+                    paths,
+                    indexed_files,
+                    error,
+                } => {
+                    self.content_roots_loading = false;
+                    if let Some(e) = error {
+                        self.set_toast(format!("Content index error: {e}"));
+                    } else {
+                        self.content_root_paths = paths;
+                        self.content_indexed_files = indexed_files;
+                    }
+                }
                 WorkerResp::Exported {
                     exported_count,
                     elapsed_us,
@@ -1202,10 +1371,22 @@ impl SearchApp {
         if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::P)) {
             self.show_options_dialog = !self.show_options_dialog;
             if self.show_options_dialog {
+                self.explorer_menu_enabled = shell::is_explorer_menu_enabled();
                 self.dispatch_get_includes();
+                self.dispatch_get_content_roots();
                 self.dispatch_get_http_config();
                 self.dispatch_get_etp_config();
             }
+        }
+        if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::T)) && self.view == AppView::Search {
+            self.new_tab();
+        }
+        if modifiers.ctrl
+            && ctx.input(|i| i.key_pressed(Key::W))
+            && self.view == AppView::Search
+            && self.tabs.len() > 1
+        {
+            self.close_tab(self.active_tab);
         }
         if modifiers.ctrl && ctx.input(|i| i.key_pressed(Key::O)) && self.view == AppView::Search {
             self.show_efu_dialog = !self.show_efu_dialog;
@@ -1592,7 +1773,9 @@ impl SearchApp {
             {
                 self.show_options_dialog = !self.show_options_dialog;
                 if self.show_options_dialog {
+                    self.explorer_menu_enabled = shell::is_explorer_menu_enabled();
                     self.dispatch_get_includes();
+                    self.dispatch_get_content_roots();
                     self.dispatch_get_http_config();
                     self.dispatch_get_etp_config();
                 }
@@ -1838,7 +2021,89 @@ impl SearchApp {
                         {
                             self.show_custom_filters_dialog = true;
                         }
+
+                        let add_tab_btn = egui::Button::new(
+                            egui::RichText::new("+ Tab")
+                                .size(11.5)
+                                .color(p.text_secondary),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::new(1.0, p.border_subtle))
+                        .corner_radius(CornerRadius::same(12));
+                        if ui
+                            .add(add_tab_btn)
+                            .on_hover_text("Open a new search tab (Ctrl+T)")
+                            .clicked()
+                        {
+                            self.new_tab();
+                        }
                     });
+
+                    if self.tabs.len() > 1 {
+                        self.save_active_tab_state();
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                            let mut switch_idx = None;
+                            let mut close_idx = None;
+                            let mut open_new = false;
+                            for i in 0..self.tabs.len() {
+                                let is_cur = i == self.active_tab;
+                                let raw_q = self.tabs[i].query.trim();
+                                let lbl = if raw_q.is_empty() {
+                                    format!("Tab {}", i + 1)
+                                } else {
+                                    let short: String = raw_q.chars().take(18).collect();
+                                    if raw_q.chars().count() > 18 {
+                                        format!("{short}...")
+                                    } else {
+                                        short
+                                    }
+                                };
+                                egui::Frame::NONE
+                                    .fill(if is_cur { p.bg_pill_active } else { p.bg_surface })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if is_cur { p.accent_blue } else { p.border_subtle },
+                                    ))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            let t_btn = egui::Button::new(
+                                                egui::RichText::new(&lbl).size(11.5).color(if is_cur {
+                                                    p.accent_blue
+                                                } else {
+                                                    p.text_secondary
+                                                }),
+                                            )
+                                            .frame(false);
+                                            if ui.add(t_btn).clicked() {
+                                                switch_idx = Some(i);
+                                            }
+                                            let x_btn = egui::Button::new(
+                                                egui::RichText::new("x").size(10.5).color(p.text_muted),
+                                            )
+                                            .frame(false);
+                                            if ui.add(x_btn).on_hover_text("Close tab (Ctrl+W)").clicked() {
+                                                close_idx = Some(i);
+                                            }
+                                        });
+                                    });
+                            }
+                            if ui.small_button("+").on_hover_text("New tab (Ctrl+T)").clicked() {
+                                open_new = true;
+                            }
+                            if let Some(ci) = close_idx {
+                                self.close_tab(ci);
+                            } else if let Some(si) = switch_idx {
+                                self.switch_to_tab(si);
+                            } else if open_new {
+                                self.new_tab();
+                            }
+                        });
+                    }
                 }
             });
     }
@@ -2245,11 +2510,17 @@ impl SearchApp {
             return;
         }
         let show_ext = self.config.show_ext_col;
+        let show_attr = self.config.show_attr_col;
+        let show_pathlen = self.config.show_pathlen_col;
+        let show_size = self.config.show_size_col;
+        let show_mod = self.config.show_mod_col;
         let avail_w = ui.available_width();
         let ext_w = if show_ext { 64.0 } else { 0.0 };
-        let size_w = 92.0;
-        let mod_w = 138.0;
-        let rem = (avail_w - ext_w - size_w - mod_w - 28.0).max(220.0);
+        let attr_w = if show_attr { 54.0 } else { 0.0 };
+        let pathlen_w = if show_pathlen { 68.0 } else { 0.0 };
+        let size_w = if show_size { 92.0 } else { 0.0 };
+        let mod_w = if show_mod { 138.0 } else { 0.0 };
+        let rem = (avail_w - ext_w - attr_w - pathlen_w - size_w - mod_w - 28.0).max(220.0);
         let name_w = (rem * 0.38).max(140.0);
         let path_w = (rem - name_w).max(140.0);
 
@@ -2270,10 +2541,19 @@ impl SearchApp {
         if show_ext {
             table = table.column(Column::initial(ext_w).at_least(48.0).clip(true));
         }
-        table = table
-            .column(Column::initial(path_w).at_least(120.0).clip(true))
-            .column(Column::initial(size_w).at_least(75.0).clip(true))
-            .column(Column::initial(mod_w).at_least(115.0).clip(true));
+        table = table.column(Column::initial(path_w).at_least(120.0).clip(true));
+        if show_attr {
+            table = table.column(Column::initial(attr_w).at_least(44.0).clip(true));
+        }
+        if show_pathlen {
+            table = table.column(Column::initial(pathlen_w).at_least(54.0).clip(true));
+        }
+        if show_size {
+            table = table.column(Column::initial(size_w).at_least(75.0).clip(true));
+        }
+        if show_mod {
+            table = table.column(Column::initial(mod_w).at_least(115.0).clip(true));
+        }
 
         if let Some(target_row) = scroll_target {
             table = table.scroll_to_row(target_row, None);
@@ -2292,8 +2572,18 @@ impl SearchApp {
                     cols.push(("Ext", None, false));
                 }
                 cols.push(("Path", Some(IpcSortField::Path), false));
-                cols.push(("Size", Some(IpcSortField::Size), true));
-                cols.push(("Date Modified", Some(IpcSortField::Modified), true));
+                if show_attr {
+                    cols.push(("Attr", None, false));
+                }
+                if show_pathlen {
+                    cols.push(("Path Len", None, true));
+                }
+                if show_size {
+                    cols.push(("Size", Some(IpcSortField::Size), true));
+                }
+                if show_mod {
+                    cols.push(("Date Modified", Some(IpcSortField::Modified), true));
+                }
 
                 for (label, field_opt, right_align) in cols {
                     header.col(|ui| {
@@ -2361,27 +2651,48 @@ impl SearchApp {
                             if hdr_resp.clicked() {
                                 self.toggle_sort(field);
                             }
-                            if field == IpcSortField::Size {
-                                hdr_resp.context_menu(|ui| {
-                                    ui.label(egui::RichText::new("Size Display Unit").strong().size(11.5));
-                                    ui.separator();
-                                    let mut picked = None;
-                                    for unit in SizeDisplayUnit::ALL {
-                                        if ui
-                                            .selectable_label(self.config.size_unit == unit, unit.label())
-                                            .clicked()
-                                        {
-                                            picked = Some(unit);
-                                            ui.close_menu();
-                                        }
-                                    }
-                                    if let Some(u) = picked {
-                                        self.config.size_unit = u;
-                                        self.config.save();
-                                    }
-                                });
-                            }
                         }
+                        hdr_resp.context_menu(|ui| {
+                            ui.label(egui::RichText::new("Visible Columns").strong().size(11.5));
+                            ui.separator();
+                            let mut save_cols = false;
+                            save_cols |= ui
+                                .checkbox(&mut self.config.show_ext_col, "Extension (Ext)")
+                                .changed();
+                            save_cols |= ui
+                                .checkbox(&mut self.config.show_attr_col, "Attributes (Attr)")
+                                .changed();
+                            save_cols |= ui
+                                .checkbox(&mut self.config.show_pathlen_col, "Path Length")
+                                .changed();
+                            save_cols |= ui
+                                .checkbox(&mut self.config.show_size_col, "Size")
+                                .changed();
+                            save_cols |= ui
+                                .checkbox(&mut self.config.show_mod_col, "Date Modified")
+                                .changed();
+                            if save_cols {
+                                self.config.save();
+                            }
+                            if field_opt == Some(IpcSortField::Size) {
+                                ui.separator();
+                                ui.label(egui::RichText::new("Size Display Unit").strong().size(11.5));
+                                let mut picked = None;
+                                for unit in SizeDisplayUnit::ALL {
+                                    if ui
+                                        .selectable_label(self.config.size_unit == unit, unit.label())
+                                        .clicked()
+                                    {
+                                        picked = Some(unit);
+                                        ui.close_menu();
+                                    }
+                                }
+                                if let Some(u) = picked {
+                                    self.config.size_unit = u;
+                                    self.config.save();
+                                }
+                            }
+                        });
                     });
                 }
             })
@@ -2401,8 +2712,18 @@ impl SearchApp {
                             row_ui.col(|_| {});
                         }
                         row_ui.col(|_| {});
-                        row_ui.col(|_| {});
-                        row_ui.col(|_| {});
+                        if show_attr {
+                            row_ui.col(|_| {});
+                        }
+                        if show_pathlen {
+                            row_ui.col(|_| {});
+                        }
+                        if show_size {
+                            row_ui.col(|_| {});
+                        }
+                        if show_mod {
+                            row_ui.col(|_| {});
+                        }
                         return;
                     };
 
@@ -2476,35 +2797,78 @@ impl SearchApp {
                         );
                     });
 
-                    row_ui.col(|ui| {
-                        ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            let sz = format_size_with_unit(r.size, r.is_dir, self.config.size_unit);
+                    if show_attr {
+                        let attr_str = format!(
+                            "{}{}{}",
+                            if r.is_dir { 'D' } else { '-' },
+                            if r.flags & FLAG_HIDDEN != 0 { 'H' } else { '-' },
+                            if r.flags & FLAG_SYSTEM != 0 { 'S' } else { '-' }
+                        );
+                        row_ui.col(|ui| {
+                            ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(sz).size(12.0).color(p.text_secondary),
+                                    egui::RichText::new(attr_str)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_muted),
                                 )
-                                .truncate()
                                 .sense(egui::Sense::hover()),
                             );
                         });
-                    });
+                    }
 
-                    row_ui.col(|ui| {
-                        ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(10.0);
-                            let dt = format_unix_secs(r.modified_unix);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(dt).size(12.0).color(p.text_secondary),
-                                )
-                                .truncate()
-                                .sense(egui::Sense::hover()),
-                            );
+                    if show_pathlen {
+                        let plen = full_path.chars().count();
+                        row_ui.col(|ui| {
+                            ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(8.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(plen.to_string())
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                    )
+                                    .sense(egui::Sense::hover()),
+                                );
+                            });
                         });
-                    });
+                    }
+
+                    if show_size {
+                        row_ui.col(|ui| {
+                            ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(8.0);
+                                let sz = format_size_with_unit(r.size, r.is_dir, self.config.size_unit);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(sz).size(12.0).color(p.text_secondary),
+                                    )
+                                    .truncate()
+                                    .sense(egui::Sense::hover()),
+                                );
+                            });
+                        });
+                    }
+
+                    if show_mod {
+                        row_ui.col(|ui| {
+                            ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(10.0);
+                                let dt = format_unix_secs(r.modified_unix);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(dt).size(12.0).color(p.text_secondary),
+                                    )
+                                    .truncate()
+                                    .sense(egui::Sense::hover()),
+                                );
+                            });
+                        });
+                    }
 
                     let row_resp = row_ui.response();
                     if row_resp.hovered() {
@@ -3067,6 +3431,7 @@ impl SearchApp {
                         (IpcDupeMode::SameSizeOnly, "Size Only"),
                         (IpcDupeMode::FuzzyName, "Fuzzy Name"),
                         (IpcDupeMode::SimilarImages, "Similar Images"),
+                        (IpcDupeMode::AudioTags, "Audio Tags"),
                         (IpcDupeMode::ExactBlake3, "BLAKE3 Exact"),
                     ] {
                         let active = self.duplicates.mode == mode;
@@ -3093,7 +3458,7 @@ impl SearchApp {
 
                     if matches!(
                         self.duplicates.mode,
-                        IpcDupeMode::ExactBlake3 | IpcDupeMode::SimilarImages
+                        IpcDupeMode::ExactBlake3 | IpcDupeMode::SimilarImages | IpcDupeMode::AudioTags
                     ) {
                         let cap_lbl = if self.duplicates.max_hash_mb == 0 {
                             "Cap: All sizes".to_string()
@@ -3882,17 +4247,108 @@ impl SearchApp {
                     ui.separator();
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui
-                            .checkbox(&mut self.config.show_ext_col, "Show Extension column (Ext)")
-                            .changed()
-                        {
-                            save_cfg = true;
+                        ui.label(
+                            egui::RichText::new("Fast Content Index Folders (Trigram Index for content:)")
+                                .strong()
+                                .size(12.5),
+                        );
+                        if self.content_roots_loading {
+                            ui.label(egui::RichText::new("Building...").size(11.5).color(p.accent_blue));
+                        } else if self.content_indexed_files > 0 {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} text files indexed",
+                                    format_thousands(self.content_indexed_files)
+                                ))
+                                .size(11.5)
+                                .color(p.status_ok),
+                            );
                         }
-                        ui.add_space(14.0);
-                        ui.label("Size unit:");
+                    });
+                    if self.is_standalone_walk {
+                        ui.label(
+                            egui::RichText::new("Fast trigram content indexing requires the background service.")
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_content_root_draft)
+                                    .desired_width(300.0)
+                                    .hint_text(r"e.g. H:\Programming\Main Projects"),
+                            );
+                            if ui.button("Add Folder").clicked() {
+                                let p_str = self.new_content_root_draft.trim().to_string();
+                                if !p_str.is_empty() && !self.content_root_paths.contains(&p_str) {
+                                    let mut next = self.content_root_paths.clone();
+                                    next.push(p_str);
+                                    self.new_content_root_draft.clear();
+                                    self.dispatch_set_content_roots(next);
+                                }
+                            }
+                            if ui.button("Rebuild").clicked() {
+                                let next = self.content_root_paths.clone();
+                                self.dispatch_set_content_roots(next);
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .id_salt("opt_content_roots_scroll")
+                            .max_height(80.0)
+                            .show(ui, |ui| {
+                                if self.content_root_paths.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No scoped content folders configured (content: scans files on demand).")
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                                let mut rem_idx = None;
+                                for (i, path_s) in self.content_root_paths.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(path_s).monospace().size(11.5));
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("Remove").clicked() {
+                                                    rem_idx = Some(i);
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                                if let Some(i) = rem_idx {
+                                    let mut next = self.content_root_paths.clone();
+                                    next.remove(i);
+                                    self.dispatch_set_content_roots(next);
+                                }
+                            });
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        save_cfg |= ui
+                            .checkbox(&mut self.config.show_ext_col, "Ext")
+                            .changed();
+                        save_cfg |= ui
+                            .checkbox(&mut self.config.show_attr_col, "Attributes")
+                            .changed();
+                        save_cfg |= ui
+                            .checkbox(&mut self.config.show_pathlen_col, "Path Len")
+                            .changed();
+                        save_cfg |= ui
+                            .checkbox(&mut self.config.show_size_col, "Size")
+                            .changed();
+                        save_cfg |= ui
+                            .checkbox(&mut self.config.show_mod_col, "Modified")
+                            .changed();
+                        ui.add_space(8.0);
+                        ui.label("Unit:");
                         egui::ComboBox::from_id_salt("opt_size_unit")
                             .selected_text(self.config.size_unit.label())
-                            .width(145.0)
+                            .width(120.0)
                             .show_ui(ui, |ui| {
                                 for unit in SizeDisplayUnit::ALL {
                                     if ui
@@ -3904,6 +4360,39 @@ impl SearchApp {
                                 }
                             });
                     });
+                    #[cfg(windows)]
+                    {
+                        ui.add_space(6.0);
+                        let mut ctx_en = self.explorer_menu_enabled;
+                        if ui
+                            .checkbox(
+                                &mut ctx_en,
+                                "Add \"Search with Anything\" to Windows Explorer folder context menu",
+                            )
+                            .changed()
+                        {
+                            match shell::set_explorer_menu_enabled(ctx_en) {
+                                Ok(()) => {
+                                    self.explorer_menu_enabled = ctx_en;
+                                    self.set_toast(if ctx_en {
+                                        "Added Explorer context menu entry"
+                                    } else {
+                                        "Removed Explorer context menu entry"
+                                    });
+                                }
+                                Err(e) => {
+                                    self.set_toast(format!("Explorer menu error: {e}"));
+                                }
+                            }
+                        }
+                    }
+                    if AppConfig::is_portable() {
+                        ui.label(
+                            egui::RichText::new("Portable Mode active (saving config.ini next to executable)")
+                                .size(11.0)
+                                .color(p.status_ok),
+                        );
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Manage Excludes...").clicked() {
@@ -4049,6 +4538,7 @@ impl SearchApp {
                                 for (k, v) in [
                                     (self.config.hotkey.label(), "Show / Hide Anything globally"),
                                     ("Ctrl+L / Ctrl+F", "Focus search box"),
+                                    ("Ctrl+T / Ctrl+W", "New search tab / Close current tab"),
                                     ("Down (in search)", "Move focus into results table"),
                                     ("Up / Down / PgUp / PgDn", "Navigate rows (Shift+Arrows range select)"),
                                     ("Home / End", "Jump to top / bottom result"),
@@ -4700,6 +5190,58 @@ fn worker_loop(
                     },
                 }
             }
+            WorkerReq::GetContentRoots => match connect_and_send(&IpcRequest::GetContentRoots) {
+                Ok(IpcResponse::ContentRoots {
+                    paths,
+                    indexed_files,
+                }) => WorkerResp::ContentRoots {
+                    paths,
+                    indexed_files,
+                    error: None,
+                },
+                Ok(IpcResponse::Error(e)) => WorkerResp::ContentRoots {
+                    paths: Vec::new(),
+                    indexed_files: 0,
+                    error: Some(e),
+                },
+                Err(e) => WorkerResp::ContentRoots {
+                    paths: Vec::new(),
+                    indexed_files: 0,
+                    error: Some(e.to_string()),
+                },
+                _ => WorkerResp::ContentRoots {
+                    paths: Vec::new(),
+                    indexed_files: 0,
+                    error: Some("unexpected response".into()),
+                },
+            },
+            WorkerReq::SetContentRoots { paths } => {
+                match connect_and_send(&IpcRequest::SetContentRoots { paths }) {
+                    Ok(IpcResponse::ContentRoots {
+                        paths,
+                        indexed_files,
+                    }) => WorkerResp::ContentRoots {
+                        paths,
+                        indexed_files,
+                        error: None,
+                    },
+                    Ok(IpcResponse::Error(e)) => WorkerResp::ContentRoots {
+                        paths: Vec::new(),
+                        indexed_files: 0,
+                        error: Some(e),
+                    },
+                    Err(e) => WorkerResp::ContentRoots {
+                        paths: Vec::new(),
+                        indexed_files: 0,
+                        error: Some(e.to_string()),
+                    },
+                    _ => WorkerResp::ContentRoots {
+                        paths: Vec::new(),
+                        indexed_files: 0,
+                        error: Some("unexpected response".into()),
+                    },
+                }
+            }
             WorkerReq::ExportQuery {
                 effective_query,
                 sort_field,
@@ -5158,22 +5700,32 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    install_ui_panic_hook();
-    shell::set_app_user_model_id(APP_ID);
-
-    let Some(_single_instance) = acquire_single_instance() else {
-        return Ok(());
-    };
-
     let mut args = raw_args.into_iter();
     let mut walk_path: Option<PathBuf> = None;
     let mut initial_query: Option<String> = None;
     let mut initial_view = AppView::Search;
     let mut theme_override: Option<ThemeKind> = None;
+    let mut new_window = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--new-window" => new_window = true,
             "--walk" => walk_path = args.next().map(PathBuf::from),
             "--query" => initial_query = args.next(),
+            "--folder" => {
+                if let Some(dir) = args.next() {
+                    let clean = dir.trim_end_matches(['\\', '/']);
+                    let scoped = if clean.len() == 2 && clean.ends_with(':') {
+                        format!("path:\"{clean}\\\\\"")
+                    } else if clean.is_empty() {
+                        String::new()
+                    } else {
+                        format!("path:\"{clean}\"")
+                    };
+                    if !scoped.is_empty() {
+                        initial_query = Some(scoped);
+                    }
+                }
+            }
             "--theme" => theme_override = args.next().map(|s| ThemeKind::from_str_lossy(&s)),
             "--view" => {
                 if let Some(v) = args.next() {
@@ -5187,6 +5739,18 @@ fn main() -> eframe::Result<()> {
             _ => {}
         }
     }
+
+    install_ui_panic_hook();
+    shell::set_app_user_model_id(APP_ID);
+
+    let _single_instance = if new_window {
+        None
+    } else {
+        let Some(guard) = acquire_single_instance() else {
+            return Ok(());
+        };
+        Some(guard)
+    };
 
     let local_index = walk_path.and_then(|p| {
         let mut idx = SearchIndex::with_capacity(64_000);

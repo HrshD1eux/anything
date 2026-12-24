@@ -20,6 +20,7 @@ pub enum DupeMode {
     SameSizeOnly,
     FuzzyName,
     SimilarImages,
+    AudioTags,
     ExactBlake3,
 }
 
@@ -109,7 +110,7 @@ pub fn compute_all_folder_totals(index: &SearchIndex) -> CachedFolderTotals {
             if extras.is_empty() {
                 continue;
             }
-            if let Some(&primary) = index.frn_maps.get(vol_idx).and_then(|m| m.get(&frn)) {
+            if let Some(primary) = index.frn_maps.get(vol_idx).and_then(|m| m.get(frn)) {
                 multi_link_ids.insert(primary);
             }
             for &id in extras {
@@ -154,7 +155,7 @@ pub fn compute_all_folder_totals(index: &SearchIndex) -> CachedFolderTotals {
                     continue;
                 }
                 live_ids.clear();
-                if let Some(&primary) = index.frn_maps.get(vol_idx).and_then(|m| m.get(&frn)) {
+                if let Some(primary) = index.frn_maps.get(vol_idx).and_then(|m| m.get(frn)) {
                     if index.is_live(primary) {
                         live_ids.push(primary);
                     }
@@ -375,17 +376,29 @@ pub fn collect_duplicate_size_candidates(
         }
     }
 
-    if matches!(mode, DupeMode::SimilarImages) {
-        const MAX_IMAGE_CANDIDATES: usize = 25_000;
-        let img_exts = [
-            hash_ext_str("png"),
-            hash_ext_str("jpg"),
-            hash_ext_str("jpeg"),
-            hash_ext_str("gif"),
-            hash_ext_str("bmp"),
-            hash_ext_str("webp"),
-        ];
-        let mut img_ids: Vec<u32> = Vec::new();
+    if matches!(mode, DupeMode::SimilarImages | DupeMode::AudioTags) {
+        const MAX_MEDIA_CANDIDATES: usize = 25_000;
+        let exts: &[u32] = if matches!(mode, DupeMode::SimilarImages) {
+            &[
+                hash_ext_str("png"),
+                hash_ext_str("jpg"),
+                hash_ext_str("jpeg"),
+                hash_ext_str("gif"),
+                hash_ext_str("bmp"),
+                hash_ext_str("webp"),
+            ]
+        } else {
+            &[
+                hash_ext_str("mp3"),
+                hash_ext_str("flac"),
+                hash_ext_str("m4a"),
+                hash_ext_str("ogg"),
+                hash_ext_str("opus"),
+                hash_ext_str("aac"),
+                hash_ext_str("mp4"),
+            ]
+        };
+        let mut media_ids: Vec<u32> = Vec::new();
         for (step, id) in ids.into_iter().enumerate() {
             if step & 4095 == 0 && cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
                 return (Vec::new(), t0.elapsed().as_micros() as u64);
@@ -393,27 +406,27 @@ pub fn collect_duplicate_size_candidates(
             if skip_hardlinks.contains(&id) {
                 continue;
             }
-            let sz = index.sizes[id as usize];
+            let sz = index.entry_size(id);
             if sz == 0 {
                 continue;
             }
             let eh = index.ext_hashes[id as usize];
-            if img_exts.contains(&eh) {
-                img_ids.push(id);
-                if img_ids.len() >= MAX_IMAGE_CANDIDATES {
+            if exts.contains(&eh) {
+                media_ids.push(id);
+                if media_ids.len() >= MAX_MEDIA_CANDIDATES {
                     break;
                 }
             }
         }
-        let candidates: Vec<DupeCandidate> = img_ids
+        let candidates: Vec<DupeCandidate> = media_ids
             .into_iter()
             .map(|id| DupeCandidate {
                 entry_id: id,
                 name: index.name(id).to_string(),
                 parent_path: index.parent_path(id),
                 full_path: index.full_path(id),
-                size: index.sizes[id as usize],
-                modified_unix: index.modified[id as usize],
+                size: index.entry_size(id),
+                modified_unix: index.modified_unix(id),
             })
             .collect();
         let groups = if candidates.len() >= 2 {
@@ -444,7 +457,7 @@ pub fn collect_duplicate_size_candidates(
                 let mut total = 0u64;
                 let mut max_sz = 0u64;
                 for &id in &v {
-                    let s = index.sizes[id as usize];
+                    let s = index.entry_size(id);
                     total = total.saturating_add(s);
                     max_sz = max_sz.max(s);
                 }
@@ -460,11 +473,11 @@ pub fn collect_duplicate_size_candidates(
             .into_iter()
             .map(|(_, mut group_ids)| {
                 group_ids.sort_unstable_by(|a, b| {
-                    index.sizes[*b as usize].cmp(&index.sizes[*a as usize])
+                    index.entry_size(*b).cmp(&index.entry_size(*a))
                 });
                 let max_sz = group_ids
                     .first()
-                    .map(|&id| index.sizes[id as usize])
+                    .map(|&id| index.entry_size(id))
                     .unwrap_or(0);
                 let items = group_ids
                     .into_iter()
@@ -473,8 +486,8 @@ pub fn collect_duplicate_size_candidates(
                         name: index.name(id).to_string(),
                         parent_path: index.parent_path(id),
                         full_path: index.full_path(id),
-                        size: index.sizes[id as usize],
-                        modified_unix: index.modified[id as usize],
+                        size: index.entry_size(id),
+                        modified_unix: index.modified_unix(id),
                     })
                     .collect();
                 (max_sz, items)
@@ -492,7 +505,7 @@ pub fn collect_duplicate_size_candidates(
         if skip_hardlinks.contains(&id) {
             continue;
         }
-        let sz = index.sizes[id as usize];
+        let sz = index.entry_size(id);
         let name_key = if require_same_name {
             fnv1a_64_ci(index.name(id))
         } else {
@@ -526,8 +539,8 @@ pub fn collect_duplicate_size_candidates(
                     name: index.name(id).to_string(),
                     parent_path: index.parent_path(id),
                     full_path: index.full_path(id),
-                    size: index.sizes[id as usize],
-                    modified_unix: index.modified[id as usize],
+                    size: index.entry_size(id),
+                    modified_unix: index.modified_unix(id),
                 })
                 .collect();
             (sz, items)
@@ -562,6 +575,13 @@ pub fn finalize_duplicates(
             .filter(|c| c.size <= max_bytes)
             .collect();
         groups = cluster_similar_images(all_imgs, max_groups, cancel);
+    } else if matches!(mode, DupeMode::AudioTags) {
+        let all_audio: Vec<DupeCandidate> = candidates
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .filter(|c| c.size <= max_bytes)
+            .collect();
+        groups = cluster_audio_tags(all_audio, max_groups, cancel);
     } else if matches!(mode, DupeMode::FuzzyName) {
         for (sz, items) in candidates {
             let total: u64 = items.iter().map(|i| i.size).sum();
@@ -927,6 +947,75 @@ fn cluster_similar_images(
                         name: items[idx].name.clone(),
                         parent_path: items[idx].parent_path.clone(),
                         modified_unix: items[idx].modified_unix,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+
+    groups.sort_unstable_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    if max_groups > 0 {
+        groups.truncate(max_groups);
+    }
+    groups
+}
+
+fn cluster_audio_tags(
+    items: Vec<DupeCandidate>,
+    max_groups: usize,
+    cancel: Option<&AtomicBool>,
+) -> Vec<DuplicateGroup> {
+    if items.len() < 2 {
+        return Vec::new();
+    }
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build();
+    let sigs: Vec<Option<(u64, String)>> = match &pool {
+        Ok(p) => p.install(|| {
+            items
+                .par_iter()
+                .map(|c| {
+                    if cancel.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+                        return None;
+                    }
+                    crate::audio_tags::audio_tag_signature(&c.full_path)
+                })
+                .collect()
+        }),
+        Err(_) => items
+            .iter()
+            .map(|c| crate::audio_tags::audio_tag_signature(&c.full_path))
+            .collect(),
+    };
+
+    let mut buckets: FxHashMap<u64, (String, Vec<usize>)> = FxHashMap::default();
+    for (idx, sig_opt) in sigs.into_iter().enumerate() {
+        if let Some((hash, label)) = sig_opt {
+            buckets
+                .entry(hash)
+                .or_insert_with(|| (label, Vec::new()))
+                .1
+                .push(idx);
+        }
+    }
+
+    let mut groups: Vec<DuplicateGroup> = buckets
+        .into_values()
+        .filter(|(_, idxs)| idxs.len() >= 2)
+        .map(|(label, mut idxs)| {
+            idxs.sort_unstable_by(|a, b| items[*b].size.cmp(&items[*a].size));
+            let total: u64 = idxs.iter().map(|&i| items[i].size).sum();
+            let largest = items[idxs[0]].size;
+            DuplicateGroup {
+                size: largest,
+                wasted_bytes: total.saturating_sub(largest),
+                hash_hex: Some(format!("tag:{label}")),
+                items: idxs
+                    .into_iter()
+                    .map(|i| DuplicateItem {
+                        entry_id: items[i].entry_id,
+                        name: items[i].name.clone(),
+                        parent_path: items[i].parent_path.clone(),
+                        modified_unix: items[i].modified_unix,
                     })
                     .collect(),
             }

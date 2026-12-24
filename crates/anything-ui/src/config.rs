@@ -117,6 +117,10 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub excludes_enabled: bool,
     pub show_ext_col: bool,
+    pub show_attr_col: bool,
+    pub show_pathlen_col: bool,
+    pub show_size_col: bool,
+    pub show_mod_col: bool,
     pub size_unit: SizeDisplayUnit,
     pub excludes: Vec<String>,
     pub custom_filters: Vec<CustomFilter>,
@@ -131,6 +135,10 @@ impl Default for AppConfig {
             always_on_top: false,
             excludes_enabled: true,
             show_ext_col: false,
+            show_attr_col: false,
+            show_pathlen_col: false,
+            show_size_col: true,
+            show_mod_col: true,
             size_unit: SizeDisplayUnit::AutoBytes,
             excludes: default_excludes(),
             custom_filters: default_custom_filters(),
@@ -167,7 +175,27 @@ pub fn default_excludes() -> Vec<String> {
 }
 
 impl AppConfig {
+    pub fn is_portable() -> bool {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                if exe_dir.join("anything.portable").exists() || exe_dir.join("config.ini").exists()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn config_path() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                if exe_dir.join("anything.portable").exists() || exe_dir.join("config.ini").exists()
+                {
+                    return exe_dir.join("config.ini");
+                }
+            }
+        }
         #[cfg(windows)]
         let dir = std::env::var("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -201,6 +229,10 @@ impl AppConfig {
             always_on_top: false,
             excludes_enabled: true,
             show_ext_col: false,
+            show_attr_col: false,
+            show_pathlen_col: false,
+            show_size_col: true,
+            show_mod_col: true,
             size_unit: SizeDisplayUnit::AutoBytes,
             excludes: Vec::new(),
             custom_filters: Vec::new(),
@@ -224,6 +256,10 @@ impl AppConfig {
                 "always_on_top" => cfg.always_on_top = v.trim() == "true",
                 "excludes_enabled" => cfg.excludes_enabled = v.trim() != "false",
                 "show_ext_col" => cfg.show_ext_col = v.trim() == "true",
+                "show_attr_col" => cfg.show_attr_col = v.trim() == "true",
+                "show_pathlen_col" => cfg.show_pathlen_col = v.trim() == "true",
+                "show_size_col" => cfg.show_size_col = v.trim() != "false",
+                "show_mod_col" => cfg.show_mod_col = v.trim() != "false",
                 "size_unit" => cfg.size_unit = SizeDisplayUnit::from_str_lossy(v),
                 "exclude" => {
                     saw_excludes = true;
@@ -283,6 +319,10 @@ impl AppConfig {
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
         out.push_str(&format!("excludes_enabled={}\n", self.excludes_enabled));
         out.push_str(&format!("show_ext_col={}\n", self.show_ext_col));
+        out.push_str(&format!("show_attr_col={}\n", self.show_attr_col));
+        out.push_str(&format!("show_pathlen_col={}\n", self.show_pathlen_col));
+        out.push_str(&format!("show_size_col={}\n", self.show_size_col));
+        out.push_str(&format!("show_mod_col={}\n", self.show_mod_col));
         out.push_str(&format!("size_unit={}\n", self.size_unit.id_str()));
         for e in &self.excludes {
             out.push_str(&format!("exclude={}\n", e.replace('\n', "")));

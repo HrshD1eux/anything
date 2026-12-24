@@ -17,7 +17,7 @@ Anything indexes Windows NTFS volumes directly from the raw `$MFT` and keeps cha
 - **Cold raw `$MFT` scan (4 NTFS drives, 6,019,032 objects):** `19.74 s` total (earlier single-thread baseline; `parse_mft_record` is now parallelized with `rayon`).
 - **Broad daemon query (6,021,094 objects, 4,295,520 matches):** `190.87 ms` including IPC and sorting top 50,000 display rows.
 - **Selective queries (28,385 files in `System32`):** `0.73 – 5.01 ms`.
-- **Memory footprint:** `90.35 B/entry` measured on 50,001 entries after `shrink_to_fit()` (~517 MB projected at 6M NTFS objects).
+- **Memory footprint:** `60.27 B/entry` measured on 50,001 entries after `shrink_to_fit()` (~345 MB projected at 6M NTFS objects with paged `FrnTable` + 32-bit size/timestamp compaction).
 - **Local HTTP JSON API (`--http`):** `0.348 ms` on 30,226 workspace files.
 
 ## Quick Install Commands (Agent / CLI Reference)

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+mod ncdu_json;
 mod tui_du;
 
 use anyhow::Result;
@@ -72,10 +73,38 @@ struct Args {
     /// Interactive terminal disk-usage explorer (ncdu replacement), optionally scoped to PATH.
     #[arg(long, num_args = 0..=1, value_name = "PATH")]
     du: Option<Option<PathBuf>>,
+    /// Export scanned directory tree to an ncdu-compatible JSON file (use with --du or --walk).
+    #[arg(short = 'o', long = "du-out", value_name = "FILE")]
+    du_out: Option<PathBuf>,
+    /// Open a previously saved ncdu JSON scan file offline in the terminal TUI.
+    #[arg(short = 'f', long = "du-file", value_name = "FILE")]
+    du_file: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
+
+    if let Some(ref scan_file) = args.du_file {
+        let index = ncdu_json::import_ncdu_json(scan_file)?;
+        return tui_du::run_du_tui_from_index(index, scan_file.clone(), true);
+    }
+
+    if let Some(ref out_file) = args.du_out {
+        let target = args
+            .du
+            .clone()
+            .flatten()
+            .or(args.walk.clone())
+            .or_else(|| args.query.first().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let abs = std::fs::canonicalize(&target).unwrap_or(target);
+        eprintln!("Scanning {} ...", abs.display());
+        let mut idx = SearchIndex::with_capacity(32_768);
+        let _ = index_directory_walk(&mut idx, &abs)?;
+        let count = ncdu_json::export_ncdu_json(&idx, out_file)?;
+        println!("Saved {count} entries to {}", out_file.display());
+        return Ok(());
+    }
 
     if let Some(du_opt) = args.du {
         let target = du_opt.or(args.walk.clone());

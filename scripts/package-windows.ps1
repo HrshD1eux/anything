@@ -102,6 +102,7 @@ try {
     Copy-Item -Force "target\release\anything-cli.exe" "$portableDir\anything-cli.exe"
     Copy-Item -Force "README.md" "$portableDir\README.md"
     Copy-Item -Force "LICENSE" "$portableDir\LICENSE"
+    Set-Content -Encoding UTF8 -Path "$portableDir\anything.portable" -Value "portable=true"
 
 @"
 # Run as Administrator to install and start AnythingService

@@ -126,6 +126,13 @@ impl DuBackend {
             *totals = compute_all_folder_totals(index);
         }
     }
+
+    fn export_to_json(&self, path: &Path) -> Result<usize> {
+        match self {
+            DuBackend::Local { index, .. } => crate::ncdu_json::export_ncdu_json(index, path),
+            DuBackend::Daemon => anyhow::bail!("switch to `--walk <PATH>` or `--du -o` to export a standalone scan"),
+        }
+    }
 }
 
 pub struct DuTuiState {
@@ -227,9 +234,32 @@ impl Drop for TerminalGuard {
 }
 
 pub fn run_du_tui(target_path: Option<PathBuf>, force_walk: bool) -> Result<()> {
-    let (mut backend, initial_target) = init_backend(target_path, force_walk)?;
+    let (backend, initial_target) = init_backend(target_path, force_walk)?;
+    run_du_tui_with_backend(backend, initial_target, false)
+}
+
+pub fn run_du_tui_from_index(index: SearchIndex, source_path: PathBuf, read_only: bool) -> Result<()> {
+    let totals = compute_all_folder_totals(&index);
+    let root_entry_id = index.volumes.first().map(|v| v.root_entry_id);
+    let backend = DuBackend::Local {
+        root: source_path,
+        index,
+        totals,
+        root_entry_id,
+    };
+    run_du_tui_with_backend(backend, root_entry_id, read_only)
+}
+
+fn run_du_tui_with_backend(
+    mut backend: DuBackend,
+    initial_target: Option<u32>,
+    read_only: bool,
+) -> Result<()> {
     let initial_view = backend.fetch(initial_target)?;
     let mut state = DuTuiState::new(initial_view, initial_target);
+    if read_only {
+        state.status_msg = Some("Loaded saved ncdu scan (read-only)".into());
+    }
 
     let _guard = TerminalGuard::enter()?;
     let mut stdout = io::stdout();
@@ -253,7 +283,9 @@ pub fn run_du_tui(target_path: Option<PathBuf>, force_walk: bool) -> Result<()> 
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     if let Some(victim) = state.selected_item().cloned() {
-                        let del_res = if victim.is_volume_root {
+                        let del_res = if read_only {
+                            Err(anyhow::anyhow!("read-only offline scan file"))
+                        } else if victim.is_volume_root {
                             Err(anyhow::anyhow!("refusing to delete volume root"))
                         } else if victim.is_dir {
                             std::fs::remove_dir_all(&victim.full_path).map_err(anyhow::Error::from)
@@ -368,7 +400,9 @@ pub fn run_du_tui(target_path: Option<PathBuf>, force_walk: bool) -> Result<()> 
             KeyCode::Char('n') => state.set_sort(DuSort::NameAsc),
             KeyCode::Char('c') => state.set_sort(DuSort::ItemsDesc),
             KeyCode::Char('r') => {
-                if let Err(e) = backend.reload_local_if_needed() {
+                if read_only {
+                    state.status_msg = Some("Offline scan file loaded (no live rescan)".into());
+                } else if let Err(e) = backend.reload_local_if_needed() {
                     state.status_msg = Some(format!("Rescan failed: {e}"));
                 } else if let Ok(mut v) = backend.fetch(state.view.current_entry_id) {
                     sort_du_items(&mut v.items, state.sort);
@@ -377,8 +411,17 @@ pub fn run_du_tui(target_path: Option<PathBuf>, force_walk: bool) -> Result<()> 
                     state.status_msg = Some("Refreshed".into());
                 }
             }
+            KeyCode::Char('w') => {
+                let out_path = PathBuf::from("anything-du-scan.json");
+                match backend.export_to_json(&out_path) {
+                    Ok(n) => state.status_msg = Some(format!("Saved {n} entries to anything-du-scan.json")),
+                    Err(e) => state.status_msg = Some(format!("Save failed: {e}")),
+                }
+            }
             KeyCode::Char('d') | KeyCode::Delete => {
-                if state.selected_item().is_some() {
+                if read_only {
+                    state.status_msg = Some("Offline scan file is read-only".into());
+                } else if state.selected_item().is_some() {
                     state.confirm_delete = true;
                 }
             }
@@ -586,12 +629,12 @@ fn draw_screen(
             .unwrap_or("item");
         format!(" Delete '{victim}' permanently? [y/N]")
     } else if state.show_help {
-        " Up/k Down/j Move | Enter/l Open | Backspace/h Up | s/n/c Sort | d Delete | r Rescan | q Quit".into()
+        " Up/k Down/j Move | Enter/l Open | Bksp/h Up | s/n/c Sort | w Save JSON | d Del | r Rescan | q Quit".into()
     } else if let Some(ref msg) = state.status_msg {
         format!(" {msg}  (? help | q quit)")
     } else {
         format!(
-            " {}/{} items | Enter:open  Bksp:up  s:sort  d:delete  r:rescan  ?:help  q:quit",
+            " {}/{} items | Enter:open  Bksp:up  s:sort  w:save  d:del  r:rescan  ?:help  q:quit",
             if state.view.items.is_empty() {
                 0
             } else {

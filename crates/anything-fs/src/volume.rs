@@ -515,11 +515,10 @@ fn scan_raw_mft_streaming(
         let existing_ids = index.entries_for_frn(vol_id, ext.base_frn);
         let base_meta = base_orphan_meta.get(&ext.base_frn).copied();
         for id in &existing_ids {
-            let idx = *id as usize;
             if !index.is_dir(*id) {
                 if let Some(sz) = ext.data_size {
-                    if index.sizes[idx] == 0 {
-                        index.sizes[idx] = sz;
+                    if index.entry_size(*id) == 0 {
+                        index.set_entry_size(*id, sz);
                     }
                 }
                 if ext.is_cloud_placeholder {
@@ -528,8 +527,8 @@ fn scan_raw_mft_streaming(
                     index.set_disk_size(*id, asz);
                 }
             }
-            if index.modified[idx] == 0 && ext.modified_unix != 0 {
-                index.modified[idx] = ext.modified_unix;
+            if index.modified_unix(*id) == 0 && ext.modified_unix != 0 {
+                index.set_modified(*id, ext.modified_unix);
             }
         }
         if !ext.names.is_empty() && ext.base_frn >= 24 {
@@ -537,9 +536,9 @@ fn scan_raw_mft_streaming(
             let (fallback_size, fallback_alloc, fallback_mtime, base_is_dir, base_cloud) =
                 if let Some(&first_id) = existing_ids.first() {
                     (
-                        index.sizes[first_id as usize],
+                        index.entry_size(first_id),
                         index.disk_size(first_id),
-                        index.modified[first_id as usize],
+                        index.modified_unix(first_id),
                         index.is_dir(first_id),
                         false,
                     )
@@ -606,7 +605,7 @@ fn scan_raw_mft_streaming(
     }
 
     for (entry_id, parent_frn) in pending_parents {
-        if let Some(&parent_id) = index.frn_maps[vol_id as usize].get(&parent_frn) {
+        if let Some(parent_id) = index.frn_maps[vol_id as usize].get(parent_frn) {
             index.link_child(entry_id, parent_id);
         }
     }
@@ -766,7 +765,7 @@ fn scan_enum_usn(
     }
 
     for (entry_id, parent_frn) in pending_parents {
-        if let Some(&parent_id) = index.frn_maps[vol_id as usize].get(&parent_frn) {
+        if let Some(parent_id) = index.frn_maps[vol_id as usize].get(parent_frn) {
             index.link_child(entry_id, parent_id);
         }
     }

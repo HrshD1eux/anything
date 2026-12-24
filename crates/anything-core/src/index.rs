@@ -14,6 +14,137 @@ pub const FLAG_SYSTEM: u8 = 1 << 2;
 pub const FLAG_DELETED: u8 = 1 << 3;
 /// Set when physical allocated bytes (`disk_size`) differ from logical `size` (sparse/compressed/cloud files).
 pub const FLAG_DISK_OVERRIDE: u8 = 1 << 4;
+/// Set when logical `size` exceeds `u32::MAX` (>= 4 GiB) and lives in `large_size_overrides`.
+pub const FLAG_LARGE_SIZE: u8 = 1 << 5;
+
+/// Dense-paged FRN lookup table mapping sequential 48-bit NTFS record indices (`< 64M`)
+/// in ~4 B/entry instead of ~16–24 B/entry `FxHashMap` buckets, with a fallback map for high FRNs.
+#[derive(Debug, Default, Clone)]
+pub struct FrnTable {
+    pages: Vec<Vec<u32>>,
+    overflow: FxHashMap<u64, u32>,
+}
+
+impl FrnTable {
+    const PAGE_SHIFT: usize = 12;
+    const PAGE_SIZE: usize = 1 << Self::PAGE_SHIFT;
+    const PAGE_MASK: usize = Self::PAGE_SIZE - 1;
+    const MAX_PAGED_FRN: u64 = 64_000_000;
+    const EMPTY: u32 = u32::MAX;
+
+    #[inline]
+    pub fn get(&self, frn: u64) -> Option<u32> {
+        if frn < Self::MAX_PAGED_FRN {
+            let page_idx = (frn as usize) >> Self::PAGE_SHIFT;
+            let slot_idx = (frn as usize) & Self::PAGE_MASK;
+            let page = self.pages.get(page_idx)?;
+            if page.is_empty() {
+                return None;
+            }
+            let val = page[slot_idx];
+            (val != Self::EMPTY).then_some(val)
+        } else {
+            self.overflow.get(&frn).copied()
+        }
+    }
+
+    #[inline]
+    pub fn contains_key(&self, frn: u64) -> bool {
+        self.get(frn).is_some()
+    }
+
+    #[inline]
+    pub fn insert(&mut self, frn: u64, entry_id: u32) -> Option<u32> {
+        if frn < Self::MAX_PAGED_FRN {
+            let page_idx = (frn as usize) >> Self::PAGE_SHIFT;
+            let slot_idx = (frn as usize) & Self::PAGE_MASK;
+            if page_idx >= self.pages.len() {
+                self.pages.resize_with(page_idx + 1, Vec::new);
+            }
+            let page = &mut self.pages[page_idx];
+            if page.is_empty() {
+                *page = vec![Self::EMPTY; Self::PAGE_SIZE];
+            }
+            let prev = page[slot_idx];
+            page[slot_idx] = entry_id;
+            (prev != Self::EMPTY).then_some(prev)
+        } else {
+            self.overflow.insert(frn, entry_id)
+        }
+    }
+
+    #[inline]
+    pub fn remove(&mut self, frn: u64) -> Option<u32> {
+        if frn < Self::MAX_PAGED_FRN {
+            let page_idx = (frn as usize) >> Self::PAGE_SHIFT;
+            let slot_idx = (frn as usize) & Self::PAGE_MASK;
+            let page = self.pages.get_mut(page_idx)?;
+            if page.is_empty() {
+                return None;
+            }
+            let prev = page[slot_idx];
+            page[slot_idx] = Self::EMPTY;
+            (prev != Self::EMPTY).then_some(prev)
+        } else {
+            self.overflow.remove(&frn)
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.pages.clear();
+        self.overflow.clear();
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        for page in &mut self.pages {
+            if !page.is_empty() && page.iter().all(|&v| v == Self::EMPTY) {
+                *page = Vec::new();
+            } else {
+                page.shrink_to_fit();
+            }
+        }
+        while self.pages.last().is_some_and(|p| p.is_empty()) {
+            self.pages.pop();
+        }
+        self.pages.shrink_to_fit();
+        self.overflow.shrink_to_fit();
+    }
+
+    pub fn retain<F: FnMut(u64, u32) -> bool>(&mut self, mut keep: F) {
+        for (page_idx, page) in self.pages.iter_mut().enumerate() {
+            if page.is_empty() {
+                continue;
+            }
+            let base = (page_idx as u64) << Self::PAGE_SHIFT;
+            for (slot_idx, slot) in page.iter_mut().enumerate() {
+                let eid = *slot;
+                if eid != Self::EMPTY && !keep(base | slot_idx as u64, eid) {
+                    *slot = Self::EMPTY;
+                }
+            }
+        }
+        self.overflow.retain(|&frn, &mut eid| keep(frn, eid));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        let paged = self.pages.iter().enumerate().flat_map(|(page_idx, page)| {
+            let base = (page_idx as u64) << Self::PAGE_SHIFT;
+            page.iter()
+                .enumerate()
+                .filter_map(move |(slot_idx, &eid)| {
+                    (eid != Self::EMPTY).then_some((base | slot_idx as u64, eid))
+                })
+        });
+        let over = self.overflow.iter().map(|(&frn, &eid)| (frn, eid));
+        paged.chain(over)
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        self.pages.capacity() * std::mem::size_of::<Vec<u32>>()
+            + self.pages.iter().map(|p| p.capacity() * 4).sum::<usize>()
+            + self.overflow.capacity() * 16
+    }
+}
 
 pub type EntryFlags = u8;
 
@@ -115,16 +246,20 @@ pub struct SearchIndex {
     pub parents: Vec<u32>,
     pub first_child: Vec<u32>,
     pub next_sibling: Vec<u32>,
-    pub sizes: Vec<u64>,
+    /// Lower 32 bits of logical file size (`< 4 GiB` stored inline = 4 B/entry); `>= 4 GiB` sets
+    /// `FLAG_LARGE_SIZE` and uses `large_size_overrides`.
+    pub sizes_lo: Vec<u32>,
+    pub large_size_overrides: FxHashMap<u32, u64>,
     /// Sparse overrides for entries whose physical bytes on disk differ from logical `size`
     /// (sparse/VHDX, NTFS compression, WOF, cloud placeholders). Saves 8 B/entry for normal files.
     pub disk_size_overrides: FxHashMap<u32, u64>,
-    pub modified: Vec<i64>,
+    /// Unsigned Unix seconds (`u32`, valid through year 2106 = 4 B/entry).
+    pub modified: Vec<u32>,
     pub flags: Vec<u8>,
     pub volume_ids: Vec<u16>,
     pub ext_hashes: Vec<u32>,
-    /// Per-volume map from NTFS 48-bit File Reference Number -> EntryId.
-    pub frn_maps: Vec<FxHashMap<u64, u32>>,
+    /// Per-volume dense-paged FRN lookup table -> EntryId.
+    pub frn_maps: Vec<FrnTable>,
     /// Extra EntryIds for files that have multiple Win32/POSIX hardlinks under the same FRN.
     pub extra_hardlinks: Vec<FxHashMap<u64, Vec<u32>>>,
     /// Reusable tombstoned entry slots from direct single-item deletions.
@@ -151,7 +286,8 @@ impl SearchIndex {
             parents: Vec::with_capacity(estimated_entries),
             first_child: Vec::with_capacity(estimated_entries),
             next_sibling: Vec::with_capacity(estimated_entries),
-            sizes: Vec::with_capacity(estimated_entries),
+            sizes_lo: Vec::with_capacity(estimated_entries),
+            large_size_overrides: FxHashMap::default(),
             disk_size_overrides: FxHashMap::default(),
             modified: Vec::with_capacity(estimated_entries),
             flags: Vec::with_capacity(estimated_entries),
@@ -176,7 +312,7 @@ impl SearchIndex {
         let id = self.volumes.len() as u16;
         info.id = id;
         self.volumes.push(info);
-        self.frn_maps.push(FxHashMap::default());
+        self.frn_maps.push(FrnTable::default());
         self.extra_hardlinks.push(FxHashMap::default());
         self.delta_log.get_mut().mark_full_rebuild();
         self.revision = self.revision.wrapping_add(1);
@@ -225,7 +361,8 @@ impl SearchIndex {
         self.parents.shrink_to_fit();
         self.first_child.shrink_to_fit();
         self.next_sibling.shrink_to_fit();
-        self.sizes.shrink_to_fit();
+        self.sizes_lo.shrink_to_fit();
+        self.large_size_overrides.shrink_to_fit();
         self.disk_size_overrides.shrink_to_fit();
         self.modified.shrink_to_fit();
         self.flags.shrink_to_fit();
@@ -259,7 +396,13 @@ impl SearchIndex {
         } else {
             hash_extension(name)
         };
-        let clean_flags = flags & !(FLAG_DELETED | FLAG_DISK_OVERRIDE);
+        let mut clean_flags = flags & !(FLAG_DELETED | FLAG_DISK_OVERRIDE | FLAG_LARGE_SIZE);
+        let is_large = clean_flags & FLAG_DIR == 0 && size > u32::MAX as u64;
+        if is_large {
+            clean_flags |= FLAG_LARGE_SIZE;
+        }
+        let size_lo = if clean_flags & FLAG_DIR != 0 { 0 } else { size as u32 };
+        let mod_u32 = modified.clamp(0, u32::MAX as i64) as u32;
         let init_disk = if clean_flags & FLAG_DIR != 0 { 0 } else { size };
 
         let entry_id = if let Some(slot) = self.free_list.pop() {
@@ -269,9 +412,14 @@ impl SearchIndex {
             self.parents[idx] = NO_PARENT;
             self.first_child[idx] = NO_PARENT;
             self.next_sibling[idx] = NO_PARENT;
-            self.sizes[idx] = size;
+            self.sizes_lo[idx] = size_lo;
+            if is_large {
+                self.large_size_overrides.insert(slot, size);
+            } else {
+                self.large_size_overrides.remove(&slot);
+            }
             self.disk_size_overrides.remove(&slot);
-            self.modified[idx] = modified;
+            self.modified[idx] = mod_u32;
             self.flags[idx] = clean_flags;
             self.volume_ids[idx] = volume_id;
             self.ext_hashes[idx] = ext_hash;
@@ -283,8 +431,11 @@ impl SearchIndex {
             self.parents.push(NO_PARENT);
             self.first_child.push(NO_PARENT);
             self.next_sibling.push(NO_PARENT);
-            self.sizes.push(size);
-            self.modified.push(modified);
+            self.sizes_lo.push(size_lo);
+            if is_large {
+                self.large_size_overrides.insert(slot, size);
+            }
+            self.modified.push(mod_u32);
             self.flags.push(clean_flags);
             self.volume_ids.push(volume_id);
             self.ext_hashes.push(ext_hash);
@@ -327,10 +478,11 @@ impl SearchIndex {
         if idx >= self.flags.len() || (self.flags[idx] & FLAG_DELETED != 0) {
             return;
         }
-        let mut clean_flags = flags & !(FLAG_DELETED | FLAG_DISK_OVERRIDE);
+        let mut clean_flags = flags & !(FLAG_DELETED | FLAG_DISK_OVERRIDE | FLAG_LARGE_SIZE);
         let old_disk = self.disk_size(entry_id);
         let new_disk = if clean_flags & FLAG_DIR != 0 {
             self.disk_size_overrides.remove(&entry_id);
+            self.large_size_overrides.remove(&entry_id);
             0
         } else if disk_size != size {
             clean_flags |= FLAG_DISK_OVERRIDE;
@@ -342,8 +494,15 @@ impl SearchIndex {
         };
         let parent_id = self.parents[idx];
 
-        self.sizes[idx] = size;
-        self.modified[idx] = modified;
+        let stored_sz = if clean_flags & FLAG_DIR != 0 { 0 } else { size };
+        if stored_sz > u32::MAX as u64 {
+            clean_flags |= FLAG_LARGE_SIZE;
+            self.large_size_overrides.insert(entry_id, stored_sz);
+        } else {
+            self.large_size_overrides.remove(&entry_id);
+        }
+        self.sizes_lo[idx] = stored_sz as u32;
+        self.modified[idx] = modified.clamp(0, u32::MAX as i64) as u32;
         self.flags[idx] = clean_flags;
         self.revision = self.revision.wrapping_add(1);
 
@@ -409,7 +568,7 @@ impl SearchIndex {
     #[inline]
     pub fn register_frn(&mut self, volume_id: u16, frn: u64, entry_id: u32) {
         let vol = volume_id as usize;
-        if let Some(&existing) = self.frn_maps[vol].get(&frn) {
+        if let Some(existing) = self.frn_maps[vol].get(frn) {
             if !self.is_live(existing) {
                 self.frn_maps[vol].insert(frn, entry_id);
             } else if existing != entry_id {
@@ -427,7 +586,7 @@ impl SearchIndex {
     pub fn entries_for_frn(&self, volume_id: u16, frn: u64) -> Vec<u32> {
         let vol = volume_id as usize;
         let mut out = Vec::new();
-        if let Some(&primary) = self.frn_maps.get(vol).and_then(|m| m.get(&frn)) {
+        if let Some(primary) = self.frn_maps.get(vol).and_then(|m| m.get(frn)) {
             out.push(primary);
         }
         if let Some(extras) = self.extra_hardlinks.get(vol).and_then(|m| m.get(&frn)) {
@@ -455,14 +614,14 @@ impl SearchIndex {
             .unwrap_or(false);
 
         if !has_extras {
-            if let Some(primary) = self.frn_maps[vol].remove(&frn) {
+            if let Some(primary) = self.frn_maps[vol].remove(frn) {
                 self.mark_deleted_tree(primary);
             }
             return;
         }
 
         let mut all = Vec::new();
-        if let Some(&primary) = self.frn_maps[vol].get(&frn) {
+        if let Some(primary) = self.frn_maps[vol].get(frn) {
             if self.is_live(primary) {
                 all.push(primary);
             }
@@ -486,7 +645,7 @@ impl SearchIndex {
         self.mark_deleted_tree(victim);
         all.retain(|&id| id != victim);
         if all.is_empty() {
-            self.frn_maps[vol].remove(&frn);
+            self.frn_maps[vol].remove(frn);
             self.extra_hardlinks[vol].remove(&frn);
         } else {
             self.frn_maps[vol].insert(frn, all[0]);
@@ -501,7 +660,7 @@ impl SearchIndex {
     /// Marks an entry (and any hardlink siblings / folder descendants for `frn`) as deleted.
     pub fn remove_by_frn(&mut self, volume_id: u16, frn: u64) {
         let vol = volume_id as usize;
-        if let Some(primary) = self.frn_maps[vol].remove(&frn) {
+        if let Some(primary) = self.frn_maps[vol].remove(frn) {
             self.mark_deleted_tree(primary);
         }
         if let Some(extras) = self.extra_hardlinks[vol].remove(&frn) {
@@ -519,6 +678,9 @@ impl SearchIndex {
             let disk_b = self.disk_size(entry_id);
             if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
                 self.disk_size_overrides.remove(&entry_id);
+            }
+            if self.flags[idx] & FLAG_LARGE_SIZE != 0 {
+                self.large_size_overrides.remove(&entry_id);
             }
             self.unlink_from_parent(entry_id);
             self.flags[idx] |= FLAG_DELETED;
@@ -587,6 +749,9 @@ impl SearchIndex {
         if self.flags[root_idx] & FLAG_DISK_OVERRIDE != 0 {
             self.disk_size_overrides.remove(&entry_id);
         }
+        if self.flags[root_idx] & FLAG_LARGE_SIZE != 0 {
+            self.large_size_overrides.remove(&entry_id);
+        }
         let mut deleted_items = 1i64;
 
         self.flags[root_idx] |= FLAG_DELETED;
@@ -605,6 +770,9 @@ impl SearchIndex {
             }
             if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
                 self.disk_size_overrides.remove(&id);
+            }
+            if self.flags[idx] & FLAG_LARGE_SIZE != 0 {
+                self.large_size_overrides.remove(&id);
             }
             deleted_items += 1;
             let mut c = self.first_child[idx];
@@ -645,7 +813,7 @@ impl SearchIndex {
         }
         let flags = &self.flags;
         for m in &mut self.frn_maps {
-            m.retain(|_, &mut eid| (eid as usize) < flags.len() && (flags[eid as usize] & FLAG_DELETED == 0));
+            m.retain(|_, eid| (eid as usize) < flags.len() && (flags[eid as usize] & FLAG_DELETED == 0));
         }
         for m in &mut self.extra_hardlinks {
             m.retain(|_, vec| {
@@ -776,6 +944,60 @@ impl SearchIndex {
     }
 
     #[inline]
+    pub fn entry_size(&self, entry_id: u32) -> u64 {
+        let idx = entry_id as usize;
+        if idx >= self.flags.len() || (self.flags[idx] & FLAG_DIR != 0) {
+            return 0;
+        }
+        if self.flags[idx] & FLAG_LARGE_SIZE != 0 {
+            self.large_size_overrides
+                .get(&entry_id)
+                .copied()
+                .unwrap_or(self.sizes_lo[idx] as u64)
+        } else {
+            self.sizes_lo[idx] as u64
+        }
+    }
+
+    pub fn set_entry_size(&mut self, entry_id: u32, size: u64) {
+        let idx = entry_id as usize;
+        if idx >= self.flags.len() {
+            return;
+        }
+        if self.flags[idx] & FLAG_DIR != 0 {
+            self.sizes_lo[idx] = 0;
+            if self.flags[idx] & FLAG_LARGE_SIZE != 0 {
+                self.flags[idx] &= !FLAG_LARGE_SIZE;
+                self.large_size_overrides.remove(&entry_id);
+            }
+            return;
+        }
+        self.sizes_lo[idx] = size as u32;
+        if size > u32::MAX as u64 {
+            self.flags[idx] |= FLAG_LARGE_SIZE;
+            self.large_size_overrides.insert(entry_id, size);
+        } else if self.flags[idx] & FLAG_LARGE_SIZE != 0 {
+            self.flags[idx] &= !FLAG_LARGE_SIZE;
+            self.large_size_overrides.remove(&entry_id);
+        }
+    }
+
+    #[inline]
+    pub fn modified_unix(&self, entry_id: u32) -> i64 {
+        self.modified[entry_id as usize] as i64
+    }
+
+    #[inline]
+    pub fn set_modified(&mut self, entry_id: u32, modified: i64) {
+        self.modified[entry_id as usize] = modified.clamp(0, u32::MAX as i64) as u32;
+    }
+
+    #[inline]
+    pub fn frn_get(&self, volume_id: u16, frn: u64) -> Option<u32> {
+        self.frn_maps.get(volume_id as usize).and_then(|m| m.get(frn))
+    }
+
+    #[inline]
     pub fn disk_size(&self, entry_id: u32) -> u64 {
         let idx = entry_id as usize;
         if idx >= self.flags.len() || (self.flags[idx] & FLAG_DIR != 0) {
@@ -785,9 +1007,9 @@ impl SearchIndex {
             self.disk_size_overrides
                 .get(&entry_id)
                 .copied()
-                .unwrap_or(self.sizes[idx])
+                .unwrap_or_else(|| self.entry_size(entry_id))
         } else {
-            self.sizes[idx]
+            self.entry_size(entry_id)
         }
     }
 
@@ -796,7 +1018,7 @@ impl SearchIndex {
         if idx >= self.flags.len() {
             return;
         }
-        if self.flags[idx] & FLAG_DIR != 0 || disk_sz == self.sizes[idx] {
+        if self.flags[idx] & FLAG_DIR != 0 || disk_sz == self.entry_size(entry_id) {
             if self.flags[idx] & FLAG_DISK_OVERRIDE != 0 {
                 self.flags[idx] &= !FLAG_DISK_OVERRIDE;
                 self.disk_size_overrides.remove(&entry_id);
@@ -884,6 +1106,10 @@ impl SearchIndex {
                     self.flags[idx] &= !FLAG_DISK_OVERRIDE;
                     self.disk_size_overrides.remove(&(idx as u32));
                 }
+                if self.flags[idx] & FLAG_LARGE_SIZE != 0 {
+                    self.flags[idx] &= !FLAG_LARGE_SIZE;
+                    self.large_size_overrides.remove(&(idx as u32));
+                }
                 if self.flags[idx] & FLAG_DELETED == 0 {
                     self.flags[idx] |= FLAG_DELETED;
                     self.dead_name_bytes += self.name_lens[idx] as usize;
@@ -918,16 +1144,17 @@ impl SearchIndex {
             + self.parents.capacity() * 4
             + self.first_child.capacity() * 4
             + self.next_sibling.capacity() * 4
-            + self.sizes.capacity() * 8
+            + self.sizes_lo.capacity() * 4
+            + self.large_size_overrides.capacity() * 16
             + self.disk_size_overrides.capacity() * 16
-            + self.modified.capacity() * 8
+            + self.modified.capacity() * 4
             + self.flags.capacity()
             + self.volume_ids.capacity() * 2
             + self.ext_hashes.capacity() * 4
             + self
                 .frn_maps
                 .iter()
-                .map(|m| m.capacity() * 16)
+                .map(|m| m.allocated_bytes())
                 .sum::<usize>()
     }
 }
@@ -966,6 +1193,6 @@ mod ram_tests {
             per_entry,
             (per_entry * 6_000_000.0) / (1024.0 * 1024.0)
         );
-        assert!(per_entry < 95.0, "unexpected bloat: {per_entry:.2} B/entry");
+        assert!(per_entry < 70.0, "unexpected bloat: {per_entry:.2} B/entry");
     }
 }

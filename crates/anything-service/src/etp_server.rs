@@ -455,7 +455,7 @@ fn build_ftp_listing(idx: &SearchIndex, cwd: &str, names_only: bool) -> String {
                     out.push_str(&format!("{name}\r\n"));
                 } else {
                     let perms = if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" };
-                    let sz = if is_dir { 0 } else { idx.sizes[cidx] };
+                    let sz = if is_dir { 0 } else { idx.entry_size(c) };
                     out.push_str(&format!(
                         "{perms} 1 anything anything {sz} Jan 01 1970 {name}\r\n"
                     ));

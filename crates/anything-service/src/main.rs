@@ -24,9 +24,10 @@ use anything_fs::{
     index_ntfs_volume, is_elevated, spawn_directory_watcher,
 };
 use anything_query::{
-    collect_duplicate_size_candidates, compute_all_folder_totals, execute_query_ids_with_lock,
-    finalize_duplicates, materialize_rows, query_disk_usage, CachedFolderTotals, CachedQueryIds,
-    DupeMode, SortDir, SortField,
+    collect_duplicate_size_candidates, compute_all_folder_totals,
+    execute_query_ids_with_lock_and_content, finalize_duplicates, materialize_rows,
+    query_disk_usage, CachedFolderTotals, CachedQueryIds, DupeMode, ScopedContentIndex, SortDir,
+    SortField,
 };
 use tracing::{error, info, warn};
 #[cfg(windows)]
@@ -74,6 +75,9 @@ struct Args {
     /// Additional non-NTFS or network directories to include alongside fixed drives.
     #[arg(long = "include")]
     includes: Vec<PathBuf>,
+    /// Directories to trigram-index in memory for sub-5ms `content:` searches.
+    #[arg(long = "content-index")]
+    content_roots: Vec<PathBuf>,
     /// Override snapshot file location.
     #[arg(long)]
     snapshot: Option<PathBuf>,
@@ -115,7 +119,15 @@ fn main() -> Result<()> {
         }
         if args.console || args.walk.is_some() {
             let stop = Arc::new(AtomicBool::new(false));
-            run_daemon(args.walk, args.includes, args.snapshot, args.http, args.etp, stop)
+            run_daemon(
+                args.walk,
+                args.includes,
+                args.content_roots,
+                args.snapshot,
+                args.http,
+                args.etp,
+                stop,
+            )
         } else {
             service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
                 anyhow::anyhow!(
@@ -131,7 +143,15 @@ fn main() -> Result<()> {
         }
         if args.console || args.walk.is_some() {
             let stop = Arc::new(AtomicBool::new(false));
-            run_daemon(args.walk, args.includes, args.snapshot, args.http, args.etp, stop)
+            run_daemon(
+                args.walk,
+                args.includes,
+                args.content_roots,
+                args.snapshot,
+                args.http,
+                args.etp,
+                stop,
+            )
         } else {
             println!("Anything indexing daemon. Run with `--console` or `--walk <path>` (see `--help`).");
             Ok(())
@@ -214,7 +234,7 @@ fn run_service_mode() -> Result<()> {
         process_id: None,
     })?;
 
-    let res = run_daemon(None, Vec::new(), None, None, None, stop);
+    let res = run_daemon(None, Vec::new(), Vec::new(), None, None, None, stop);
 
     let _ = status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
@@ -263,6 +283,10 @@ fn default_snapshot_path() -> PathBuf {
 
 fn default_includes_path() -> PathBuf {
     default_data_dir().join("includes.txt")
+}
+
+fn default_content_roots_path() -> PathBuf {
+    default_data_dir().join("content_roots.txt")
 }
 
 fn load_saved_includes(path: &PathBuf) -> Vec<String> {
@@ -328,6 +352,8 @@ struct DaemonState {
     indexing: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     includes_path: PathBuf,
+    content_roots_path: PathBuf,
+    content_index: Arc<RwLock<ScopedContentIndex>>,
     custom_includes: Mutex<Vec<IncludedWatch>>,
     query_cache: Mutex<Option<CachedQueryEntry>>,
     totals_cache: Mutex<Option<CachedFolderTotals>>,
@@ -340,6 +366,7 @@ struct DaemonState {
 fn run_daemon(
     walk_root: Option<PathBuf>,
     includes: Vec<PathBuf>,
+    cli_content_roots: Vec<PathBuf>,
     snapshot_override: Option<PathBuf>,
     http_bind: Option<String>,
     etp_bind: Option<String>,
@@ -347,6 +374,7 @@ fn run_daemon(
 ) -> Result<()> {
     let snapshot_path = snapshot_override.unwrap_or_else(default_snapshot_path);
     let includes_path = default_includes_path();
+    let content_roots_path = default_content_roots_path();
     let index = Arc::new(RwLock::new(SearchIndex::with_capacity(250_000)));
     let indexing_flag = Arc::new(AtomicBool::new(true));
 
@@ -387,6 +415,8 @@ fn run_daemon(
         indexing: Arc::clone(&indexing_flag),
         stop: Arc::clone(&stop),
         includes_path: includes_path.clone(),
+        content_roots_path: content_roots_path.clone(),
+        content_index: Arc::new(RwLock::new(ScopedContentIndex::empty())),
         custom_includes: Mutex::new(Vec::new()),
         query_cache: Mutex::new(None),
         totals_cache: Mutex::new(None),
@@ -451,6 +481,24 @@ fn run_daemon(
     let mut watcher_handles = Vec::new();
     let mut watched_walk_dirs: Vec<(u16, PathBuf)> = Vec::new();
     let saved_includes = load_saved_includes(&includes_path);
+    let mut initial_content_roots: Vec<PathBuf> = load_saved_includes(&content_roots_path)
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    for cli_cr in cli_content_roots {
+        if !initial_content_roots.iter().any(|p| p == &cli_cr) {
+            initial_content_roots.push(cli_cr);
+        }
+    }
+    if !initial_content_roots.is_empty() {
+        let built = ScopedContentIndex::rebuild(&initial_content_roots);
+        info!(
+            roots = built.roots().len(),
+            files = built.indexed_file_count(),
+            "scoped trigram content index built"
+        );
+        *state.content_index.write() = built;
+    }
 
     if let Some(root) = walk_root {
         info!(path = %root.display(), "indexing directory via walker");
@@ -788,6 +836,52 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
                 added_entries: added,
             }
         }
+        IpcRequest::GetContentRoots => {
+            let guard = state.content_index.read();
+            IpcResponse::ContentRoots {
+                paths: guard
+                    .roots()
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                indexed_files: guard.indexed_file_count(),
+            }
+        }
+        IpcRequest::SetContentRoots { paths } => {
+            let mut clean_strs: Vec<String> = Vec::new();
+            let mut root_pbs: Vec<PathBuf> = Vec::new();
+            for raw in paths {
+                let trimmed = raw.trim().trim_end_matches(['\\', '/']);
+                let pb = if trimmed.is_empty() && raw.trim() == "/" {
+                    PathBuf::from("/")
+                } else if !trimmed.is_empty() {
+                    PathBuf::from(trimmed)
+                } else {
+                    continue;
+                };
+                if pb.is_dir() {
+                    let s = pb.to_string_lossy().into_owned();
+                    if !clean_strs.contains(&s) {
+                        clean_strs.push(s);
+                        root_pbs.push(pb);
+                    }
+                }
+            }
+            save_saved_includes(&state.content_roots_path, &clean_strs);
+            let built = ScopedContentIndex::rebuild(&root_pbs);
+            let active_paths: Vec<String> = built
+                .roots()
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let indexed_files = built.indexed_file_count();
+            *state.content_index.write() = built;
+            *state.query_cache.lock() = None;
+            IpcResponse::ContentRoots {
+                paths: active_paths,
+                indexed_files,
+            }
+        }
         IpcRequest::Query {
             query,
             sort_field,
@@ -962,7 +1056,10 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
             let max_g = max_groups;
             let scan_cap = if max_g == 0 {
                 0
-            } else if matches!(dmode, DupeMode::ExactBlake3 | DupeMode::SimilarImages) {
+            } else if matches!(
+                dmode,
+                DupeMode::ExactBlake3 | DupeMode::SimilarImages | DupeMode::AudioTags
+            ) {
                 max_g.saturating_mul(2)
             } else {
                 max_g
@@ -1046,7 +1143,8 @@ fn handle_cached_query(
             }
         }
 
-        let Some(fresh) = execute_query_ids_with_lock(
+        let content_guard = state.content_index.read();
+        let Some(fresh) = execute_query_ids_with_lock_and_content(
             &state.index,
             &query,
             sf,
@@ -1054,6 +1152,7 @@ fn handle_cached_query(
             fuzzy,
             modes.into(),
             &excludes,
+            Some(&*content_guard),
             Some(&my_cancel),
         ) else {
             let live_cnt = state.index.read().live_count;
