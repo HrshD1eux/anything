@@ -1,0 +1,274 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+pub const EMBEDDED_EN_JSON: &str = include_str!("../locales/en.json");
+
+#[derive(Debug, Clone)]
+pub struct LocaleCatalog {
+    pub code: String,
+    pub display_name: String,
+    strings: HashMap<String, String>,
+}
+
+impl Default for LocaleCatalog {
+    fn default() -> Self {
+        Self::english()
+    }
+}
+
+impl LocaleCatalog {
+    pub fn english() -> Self {
+        let strings = parse_flat_json(EMBEDDED_EN_JSON);
+        Self {
+            code: "en".to_string(),
+            display_name: "English".to_string(),
+            strings,
+        }
+    }
+
+    pub fn load(code: &str) -> Self {
+        let clean = sanitize_locale_code(code);
+        if clean.is_empty() || clean.eq_ignore_ascii_case("en") {
+            return Self::english();
+        }
+        let mut base = parse_flat_json(EMBEDDED_EN_JSON);
+        let mut display_name = clean.clone();
+        for dir in locale_search_dirs() {
+            let candidate = dir.join(format!("{clean}.json"));
+            if let Ok(raw) = std::fs::read_to_string(candidate) {
+                let parsed = parse_flat_json(&raw);
+                if let Some(n) = parsed
+                    .get("_meta.native_name")
+                    .or_else(|| parsed.get("_meta.language_name"))
+                {
+                    if !n.trim().is_empty() {
+                        display_name = n.clone();
+                    }
+                }
+                for (k, v) in parsed {
+                    if !v.trim().is_empty() {
+                        base.insert(k, v);
+                    }
+                }
+                return Self {
+                    code: clean,
+                    display_name,
+                    strings: base,
+                };
+            }
+        }
+        Self::english()
+    }
+
+    #[inline]
+    pub fn tr<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
+        self.strings
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or(fallback)
+    }
+
+    pub fn tr_fmt(&self, key: &str, fallback: &str, vars: &[(&str, &str)]) -> String {
+        let mut out = self.tr(key, fallback).to_string();
+        for (name, val) in vars {
+            out = out.replace(&format!("{{{name}}}"), val);
+        }
+        out
+    }
+
+    /// Discovers installed `<lang>.json` translation packs in `locales/` folders.
+    pub fn discover_available() -> Vec<(String, String)> {
+        let mut found: BTreeMap<String, String> = BTreeMap::new();
+        found.insert("en".to_string(), "English".to_string());
+        for dir in locale_search_dirs() {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let path = ent.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let code = sanitize_locale_code(stem);
+                if code.is_empty() || code == "en" {
+                    continue;
+                }
+                let label = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|raw| {
+                        let m = parse_flat_json(&raw);
+                        m.get("_meta.native_name")
+                            .or_else(|| m.get("_meta.language_name"))
+                            .cloned()
+                    })
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| code.clone());
+                found.insert(code, label);
+            }
+        }
+        found.into_iter().collect()
+    }
+}
+
+pub fn locale_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(p) = exe.parent() {
+            dirs.push(p.join("locales"));
+        }
+    }
+    if let Some(cfg_dir) = crate::config::AppConfig::config_path().parent() {
+        let cand = cfg_dir.join("locales");
+        if !dirs.contains(&cand) {
+            dirs.push(cand);
+        }
+    }
+    dirs
+}
+
+fn sanitize_locale_code(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
+/// Zero-dependency parser for flat UTF-8 JSON translation maps (`{"key": "value"}`).
+pub fn parse_flat_json(input: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+
+    let skip_ws = |idx: &mut usize| {
+        while *idx < chars.len() && chars[*idx].is_whitespace() {
+            *idx += 1;
+        }
+    };
+
+    skip_ws(&mut i);
+    if i >= chars.len() || chars[i] != '{' {
+        return map;
+    }
+    i += 1;
+
+    while i < chars.len() {
+        skip_ws(&mut i);
+        if i >= chars.len() || chars[i] == '}' {
+            break;
+        }
+        if chars[i] == ',' {
+            i += 1;
+            continue;
+        }
+        if chars[i] != '"' {
+            break;
+        }
+        let Some(key) = parse_json_string(&chars, &mut i) else {
+            break;
+        };
+        skip_ws(&mut i);
+        if i >= chars.len() || chars[i] != ':' {
+            break;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        if i >= chars.len() || chars[i] != '"' {
+            break;
+        }
+        let Some(val) = parse_json_string(&chars, &mut i) else {
+            break;
+        };
+        map.insert(key, val);
+    }
+
+    map
+}
+
+fn parse_json_string(chars: &[char], i: &mut usize) -> Option<String> {
+    if *i >= chars.len() || chars[*i] != '"' {
+        return None;
+    }
+    *i += 1;
+    let mut out = String::new();
+    while *i < chars.len() {
+        let c = chars[*i];
+        *i += 1;
+        match c {
+            '"' => return Some(out),
+            '\\' => {
+                if *i >= chars.len() {
+                    return None;
+                }
+                let esc = chars[*i];
+                *i += 1;
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        if *i + 4 > chars.len() {
+                            return None;
+                        }
+                        let hex: String = chars[*i..*i + 4].iter().collect();
+                        *i += 4;
+                        let code = u16::from_str_radix(&hex, 16).ok()?;
+                        if (0xD800..=0xDBFF).contains(&code)
+                            && *i + 6 <= chars.len()
+                            && chars[*i] == '\\'
+                            && chars[*i + 1] == 'u'
+                        {
+                            let lo_hex: String = chars[*i + 2..*i + 6].iter().collect();
+                            if let Ok(lo) = u16::from_str_radix(&lo_hex, 16) {
+                                *i += 6;
+                                let cp = 0x10000
+                                    + (((code as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
+                                if let Some(ch) = char::from_u32(cp) {
+                                    out.push(ch);
+                                    continue;
+                                }
+                            }
+                        }
+                        if let Some(ch) = char::from_u32(code as u32) {
+                            out.push(ch);
+                        }
+                    }
+                    other => out.push(other),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_en_json_parses_completely() {
+        let cat = LocaleCatalog::english();
+        assert_eq!(cat.tr("nav.search", "Search"), "Search");
+        assert!(cat.tr("header.search_hint", "").contains("\"TODO\""));
+        assert_eq!(
+            cat.tr_fmt("dupes.max_n", "Max: {count}", &[("count", "500")]),
+            "Max: 500"
+        );
+        assert!(cat.strings.len() >= 190);
+    }
+
+    #[test]
+    fn unicode_escapes_and_cjk_parse_cleanly() {
+        let m = parse_flat_json(r#"{"nav.search": "搜索", "esc": "a\"b\\c\n\u4e2d\u6587"}"#);
+        assert_eq!(m.get("nav.search").map(String::as_str), Some("搜索"));
+        assert_eq!(m.get("esc").map(String::as_str), Some("a\"b\\c\n中文"));
+    }
+}

@@ -30,6 +30,21 @@ Automated releases on `main` use Conventional Commits in `scripts/bump-version.p
 - `BREAKING CHANGE` or `feat!: ...` -> **major** release (`X.0.0`)
 - Other prefixes (`docs:`, `chore:`, `perf:`, `refactor:`) -> **patch** release, categorized under **Changed**
 
+## Localization & Translating Anything
+
+Anything stores UI translation strings as flat key-value UTF-8 JSON under `crates/anything-ui/locales/`:
+
+- Source catalog: `crates/anything-ui/locales/en.json`
+- Online Web Translator (no Git setup required): **[hrshd1eux.github.io/anything/translate.html](https://hrshd1eux.github.io/anything/translate.html)**
+
+### Translation Rules
+
+1. **File naming:** Save language files as `crates/anything-ui/locales/<lang>.json` using standard BCP-47 tags (e.g., `de.json`, `fr.json`, `zh-CN.json`, `ja.json`, `hi.json`, `es.json`).
+2. **Metadata keys:** Fill in `"_meta.language_name"` (English name, e.g. `"Japanese"`) and `"_meta.native_name"` (native label shown in Options, e.g. `"日本語"`).
+3. **Preserve placeholders verbatim:** Keep tokens such as `{count}`, `{name}`, `{ms}`, `{path}`, `{query}`, `{error}`, `{n}`, `{total}`, and `{hits}` exactly as written—reordering them within a sentence is fine.
+4. **Keep technical tokens untranslated:** Do not translate query operators (`ext:`, `size:`, `dm:`, `path:`, `fuzzy:`, `regex:`, `content:`, `width:`, `height:`, `empty:`, `childcount:`, `depth:`, `attrib:`), unit codes (`b`, `KB`, `MB`, `GB`), export formats (`CSV`, `EFU`, `JSON`), or keyboard shortcut names (`Ctrl+P`, `Alt+P`, `F1`, `F2`, `Del`).
+5. **Testing locally without recompiling:** Place your `<lang>.json` file inside a `locales/` directory right next to `anything.exe` (or inside your config directory, e.g. `%LOCALAPPDATA%\Anything\locales\`), open **Options (`Ctrl+P`)**, select your language, and press **Refresh**.
+
 ## Local Verification
 
 Before submitting changes:

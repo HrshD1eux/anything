@@ -274,6 +274,25 @@ pub struct SearchIndex {
     pub revision: u64,
     /// O(depth) folder-size delta queue consumed by Disk Usage analysis.
     pub delta_log: Mutex<FolderDeltaLog>,
+    /// Cached bitset marking hidden entries (deleted/orphaned or matching active excludes).
+    pub exclude_cache: Mutex<Option<std::sync::Arc<CachedExcludeMask>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedExcludeMask {
+    pub revision: u64,
+    pub len: usize,
+    pub excludes: Vec<String>,
+    pub hidden_bits: Vec<u64>,
+}
+
+impl CachedExcludeMask {
+    #[inline]
+    pub fn is_hidden(&self, id: u32) -> bool {
+        let idx = id as usize;
+        let word = idx >> 6;
+        word >= self.hidden_bits.len() || ((self.hidden_bits[word] >> (idx & 63)) & 1) != 0
+    }
 }
 
 impl SearchIndex {
@@ -305,6 +324,7 @@ impl SearchIndex {
                 base_revision: 0,
                 batch: FolderDeltaBatch::default(),
             }),
+            exclude_cache: Mutex::new(None),
         }
     }
 

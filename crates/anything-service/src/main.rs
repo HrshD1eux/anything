@@ -1,6 +1,7 @@
 mod etp_server;
 mod http_server;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -355,7 +356,7 @@ struct DaemonState {
     content_roots_path: PathBuf,
     content_index: Arc<RwLock<ScopedContentIndex>>,
     custom_includes: Mutex<Vec<IncludedWatch>>,
-    query_cache: Mutex<Option<CachedQueryEntry>>,
+    query_cache: Mutex<VecDeque<CachedQueryEntry>>,
     totals_cache: Mutex<Option<CachedFolderTotals>>,
     http_server: Mutex<HttpServerState>,
     etp_server: Mutex<EtpServerState>,
@@ -418,7 +419,7 @@ fn run_daemon(
         content_roots_path: content_roots_path.clone(),
         content_index: Arc::new(RwLock::new(ScopedContentIndex::empty())),
         custom_includes: Mutex::new(Vec::new()),
-        query_cache: Mutex::new(None),
+        query_cache: Mutex::new(VecDeque::with_capacity(16)),
         totals_cache: Mutex::new(None),
         http_server: Mutex::new(HttpServerState {
             enabled: initial_http_handle.is_some(),
@@ -450,7 +451,17 @@ fn run_daemon(
                         guard.recv()
                     };
                     match handle {
-                        Ok(h) => serve_single_connection(h, |req| handle_request(&st, req)),
+                        Ok(h) => serve_single_connection(h, |req| {
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                handle_request(&st, req)
+                            })) {
+                                Ok(resp) => resp,
+                                Err(_) => {
+                                    error!("recovered from panic inside ipc-worker-{i}");
+                                    IpcResponse::Error("Internal query error".into())
+                                }
+                            }
+                        }),
                         Err(_) => break,
                     }
                 })?,
@@ -876,7 +887,7 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
                 .collect();
             let indexed_files = built.indexed_file_count();
             *state.content_index.write() = built;
-            *state.query_cache.lock() = None;
+            state.query_cache.lock().clear();
             IpcResponse::ContentRoots {
                 paths: active_paths,
                 indexed_files,
@@ -1125,11 +1136,15 @@ fn handle_cached_query(
     };
 
     let cached_hit = {
-        let guard = state.query_cache.lock();
-        guard
-            .as_ref()
-            .filter(|entry| entry.key == key)
-            .map(|entry| Arc::clone(&entry.data))
+        let mut guard = state.query_cache.lock();
+        if let Some(pos) = guard.iter().position(|entry| entry.key == key) {
+            let entry = guard.remove(pos).unwrap();
+            let arc = Arc::clone(&entry.data);
+            guard.push_back(entry);
+            Some(arc)
+        } else {
+            None
+        }
     };
 
     let cached = if let Some(hit) = cached_hit {
@@ -1166,7 +1181,11 @@ fn handle_cached_query(
         };
 
         let arc_fresh = Arc::new(fresh);
-        *state.query_cache.lock() = Some(CachedQueryEntry {
+        let mut guard = state.query_cache.lock();
+        if guard.len() >= 16 {
+            guard.pop_front();
+        }
+        guard.push_back(CachedQueryEntry {
             key,
             data: Arc::clone(&arc_fresh),
         });

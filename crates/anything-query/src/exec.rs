@@ -2,15 +2,16 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use memchr::memmem;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use parking_lot::RwLock;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use anything_core::arena::{cmp_str_ci, contains_ci, to_lowercase_fast, write_lowercase_into};
-use anything_core::{SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT};
+use anything_core::{CachedExcludeMask, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT};
 
 use crate::parser::{
     find_all_match_spans, parse_query_with_options, CmpOp, FilterPred, QueryExpr, SearchModes,
@@ -472,9 +473,9 @@ fn collect_candidate_ids_any_content(
     excludes: &[String],
     cancel: Option<&AtomicBool>,
 ) -> Option<Vec<(u32, u32)>> {
-    let excl_set = build_excluded_dir_set(index, excludes);
+    let mask = get_or_build_exclude_mask(index, excludes);
     let path_excludes = collect_path_excludes(excludes);
-    let name_excludes = collect_name_excludes(excludes);
+    let is_match_all = matches!(expr, QueryExpr::Pred(FilterPred::MatchAll));
 
     let total = index.len();
     const CHUNK_SIZE: usize = 16_384;
@@ -490,26 +491,27 @@ fn collect_candidate_ids_any_content(
             let end = (start + CHUNK_SIZE).min(total);
             let mut local = Vec::new();
             let mut mctx = MatchCtx::new();
-            for id in start..end {
-                let flags = index.flags[id];
-                if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
-                    continue;
-                }
-                if !name_excludes.is_empty() {
-                    write_lowercase_into(index.name(id as u32), &mut mctx.lower_buf);
-                    if name_excludes
-                        .iter()
-                        .any(|pat| matches_exclude_pattern(&mctx.lower_buf, pat))
-                    {
-                        continue;
+            if is_match_all {
+                for id in start..end {
+                    let uid = id as u32;
+                    if index.parents[id] != NO_PARENT && !mask.is_hidden(uid) {
+                        local.push((uid, 0));
                     }
                 }
-                mctx.fuzzy_score = 0;
-                let pass_t = eval_expr(index, id as u32, expr, &mut mctx, ContentPolicy::AssumeConst(true));
-                let score_t = mctx.fuzzy_score;
-                let pass = pass_t || eval_expr(index, id as u32, expr, &mut mctx, ContentPolicy::AssumeConst(false));
-                if pass {
-                    local.push((id as u32, score_t.max(mctx.fuzzy_score)));
+            } else {
+                for id in start..end {
+                    let flags = index.flags[id];
+                    if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
+                        continue;
+                    }
+                    let uid = id as u32;
+                    mctx.fuzzy_score = 0;
+                    let pass_t = eval_expr(index, uid, expr, &mut mctx, ContentPolicy::AssumeConst(true));
+                    let score_t = mctx.fuzzy_score;
+                    let pass = pass_t || eval_expr(index, uid, expr, &mut mctx, ContentPolicy::AssumeConst(false));
+                    if pass && !mask.is_hidden(uid) {
+                        local.push((uid, score_t.max(mctx.fuzzy_score)));
+                    }
                 }
             }
             local
@@ -520,10 +522,12 @@ fn collect_candidate_ids_any_content(
         return None;
     }
 
-    ids = ids
-        .into_par_iter()
-        .filter(|&(id, _)| passes_chain_and_path_excludes(index, id, &excl_set, &path_excludes))
-        .collect();
+    if !path_excludes.is_empty() {
+        ids = ids
+            .into_par_iter()
+            .filter(|&(id, _)| matches_no_path_excludes(index, id, &path_excludes))
+            .collect();
+    }
 
     Some(ids)
 }
@@ -535,9 +539,9 @@ fn collect_scored_ids_in_memory(
     policy: ContentPolicy<'_>,
     cancel: Option<&AtomicBool>,
 ) -> Option<Vec<(u32, u32)>> {
-    let excl_set = build_excluded_dir_set(index, excludes);
+    let mask = get_or_build_exclude_mask(index, excludes);
     let path_excludes = collect_path_excludes(excludes);
-    let name_excludes = collect_name_excludes(excludes);
+    let is_match_all = matches!(expr, QueryExpr::Pred(FilterPred::MatchAll));
 
     let total = index.len();
     const CHUNK_SIZE: usize = 16_384;
@@ -553,23 +557,24 @@ fn collect_scored_ids_in_memory(
             let end = (start + CHUNK_SIZE).min(total);
             let mut local = Vec::new();
             let mut mctx = MatchCtx::new();
-            for id in start..end {
-                let flags = index.flags[id];
-                if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
-                    continue;
-                }
-                if !name_excludes.is_empty() {
-                    write_lowercase_into(index.name(id as u32), &mut mctx.lower_buf);
-                    if name_excludes
-                        .iter()
-                        .any(|pat| matches_exclude_pattern(&mctx.lower_buf, pat))
-                    {
-                        continue;
+            if is_match_all {
+                for id in start..end {
+                    let uid = id as u32;
+                    if index.parents[id] != NO_PARENT && !mask.is_hidden(uid) {
+                        local.push((uid, 0));
                     }
                 }
-                mctx.fuzzy_score = 0;
-                if eval_expr(index, id as u32, expr, &mut mctx, policy) {
-                    local.push((id as u32, mctx.fuzzy_score));
+            } else {
+                for id in start..end {
+                    let flags = index.flags[id];
+                    if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
+                        continue;
+                    }
+                    let uid = id as u32;
+                    mctx.fuzzy_score = 0;
+                    if eval_expr(index, uid, expr, &mut mctx, policy) && !mask.is_hidden(uid) {
+                        local.push((uid, mctx.fuzzy_score));
+                    }
                 }
             }
             local
@@ -580,10 +585,12 @@ fn collect_scored_ids_in_memory(
         return None;
     }
 
-    scored_ids = scored_ids
-        .into_par_iter()
-        .filter(|&(id, _)| passes_chain_and_path_excludes(index, id, &excl_set, &path_excludes))
-        .collect();
+    if !path_excludes.is_empty() {
+        scored_ids = scored_ids
+            .into_par_iter()
+            .filter(|&(id, _)| matches_no_path_excludes(index, id, &path_excludes))
+            .collect();
+    }
 
     if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
         return None;
@@ -680,92 +687,152 @@ fn collect_name_excludes(excludes: &[String]) -> Vec<String> {
         .collect()
 }
 
-#[inline]
-fn passes_chain_and_path_excludes(
-    index: &SearchIndex,
-    id: u32,
-    excl_set: &FxHashSet<u32>,
-    path_excludes: &[String],
-) -> bool {
-    if !has_live_unexcluded_chain(index, id, excl_set) {
-        return false;
-    }
-    if !path_excludes.is_empty() {
-        let full = to_lowercase_fast(&index.full_path(id).to_string_lossy());
-        if path_excludes.iter().any(|p| full.contains(p.as_str())) {
-            return false;
-        }
-    }
-    true
+enum CompiledNameExclude {
+    Exact(String),
+    Prefix(String),
+    Suffix(String),
+    Contains(String),
 }
 
-fn build_excluded_dir_set(index: &SearchIndex, excludes: &[String]) -> FxHashSet<u32> {
-    let mut set = FxHashSet::default();
-    let dir_names = collect_name_excludes(excludes);
-    if dir_names.is_empty() {
-        return set;
+impl CompiledNameExclude {
+    fn from_pattern(pat: &str) -> Self {
+        if !pat.contains('*') {
+            Self::Exact(pat.to_string())
+        } else if pat.starts_with('*') && pat.ends_with('*') && pat.len() >= 2 {
+            Self::Contains(pat[1..pat.len() - 1].to_string())
+        } else if let Some(suf) = pat.strip_prefix('*') {
+            Self::Suffix(suf.to_string())
+        } else if let Some(pre) = pat.strip_suffix('*') {
+            Self::Prefix(pre.to_string())
+        } else {
+            Self::Exact(pat.to_string())
+        }
     }
-    let mut lower_buf = String::with_capacity(64);
-    for idx in 0..index.len() {
-        if index.flags[idx] & FLAG_DELETED != 0 || index.flags[idx] & FLAG_DIR == 0 {
+
+    #[inline]
+    fn matches(&self, lower_name: &str) -> bool {
+        match self {
+            Self::Exact(p) => lower_name == p,
+            Self::Prefix(p) => lower_name.starts_with(p),
+            Self::Suffix(p) => lower_name.ends_with(p),
+            Self::Contains(p) => lower_name.contains(p),
+        }
+    }
+}
+
+fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<CachedExcludeMask> {
+    {
+        let guard = index.exclude_cache.lock();
+        if let Some(c) = guard.as_ref() {
+            if c.revision == index.revision
+                && c.len == index.len()
+                && c.excludes.as_slice() == excludes
+            {
+                return Arc::clone(c);
+            }
+        }
+    }
+
+    let name_excludes: Vec<CompiledNameExclude> = collect_name_excludes(excludes)
+        .into_iter()
+        .map(|p| CompiledNameExclude::from_pattern(&p))
+        .collect();
+
+    let total = index.len();
+    let total_words = (total + 63) / 64;
+    const CHUNK_ENTRIES: usize = 16_384; // Exact multiple of 64 bits (256 u64 words).
+    let chunk_count = (total + CHUNK_ENTRIES - 1) / CHUNK_ENTRIES;
+
+    // Pass 1 (parallel): mark self-deleted slots and self name_exclude matches.
+    let self_chunks: Vec<Vec<u64>> = (0..chunk_count)
+        .into_par_iter()
+        .map(|chunk_idx| {
+            let start = chunk_idx * CHUNK_ENTRIES;
+            let end = (start + CHUNK_ENTRIES).min(total);
+            let word_cnt = (end - start + 63) / 64;
+            let mut words = vec![0u64; word_cnt];
+            let mut lower_buf = String::with_capacity(64);
+            for id in start..end {
+                let is_del = index.flags[id] & FLAG_DELETED != 0;
+                let mut hit = is_del;
+                if !hit && !name_excludes.is_empty() {
+                    write_lowercase_into(index.name(id as u32), &mut lower_buf);
+                    hit = name_excludes.iter().any(|pat| pat.matches(&lower_buf));
+                }
+                if hit {
+                    let rel = id - start;
+                    words[rel >> 6] |= 1u64 << (rel & 63);
+                }
+            }
+            words
+        })
+        .collect();
+
+    let mut self_bad = Vec::with_capacity(total_words);
+    for w in self_chunks {
+        self_bad.extend(w);
+    }
+
+    // Pass 2 (memoized linear propagation): mark orphaned deleted chains & descendants of excluded dirs.
+    let mut hidden_bits = self_bad.clone();
+    let mut state = vec![0u8; total]; // 0 = unknown, 1 = clean ancestor chain, 2 = hidden ancestor chain
+    let mut trail: Vec<usize> = Vec::with_capacity(64);
+
+    for id in 0..total {
+        if state[id] != 0 {
             continue;
         }
-        write_lowercase_into(index.name(idx as u32), &mut lower_buf);
-        if dir_names
-            .iter()
-            .any(|pat| matches_exclude_pattern(&lower_buf, pat))
-        {
-            set.insert(idx as u32);
+        let flags0 = index.flags[id];
+        let self0 = ((self_bad[id >> 6] >> (id & 63)) & 1) != 0;
+        if flags0 & FLAG_DELETED != 0 || self0 {
+            state[id] = 2;
+            continue;
+        }
+        trail.clear();
+        let mut cur = id;
+        let result = loop {
+            let is_del = index.flags[cur] & FLAG_DELETED != 0;
+            let is_dir = index.flags[cur] & FLAG_DIR != 0;
+            let self_hit = ((self_bad[cur >> 6] >> (cur & 63)) & 1) != 0;
+            if is_del || (is_dir && self_hit) {
+                break 2u8;
+            }
+            if state[cur] != 0 {
+                break state[cur];
+            }
+            trail.push(cur);
+            if trail.len() >= 256 {
+                break 1u8;
+            }
+            let p = index.parents[cur];
+            if p == NO_PARENT || (p as usize) >= total {
+                break 1u8;
+            }
+            cur = p as usize;
+        };
+
+        for &node in &trail {
+            state[node] = result;
+            if result == 2 {
+                hidden_bits[node >> 6] |= 1u64 << (node & 63);
+            }
         }
     }
-    set
+
+    let built = Arc::new(CachedExcludeMask {
+        revision: index.revision,
+        len: total,
+        excludes: excludes.to_vec(),
+        hidden_bits,
+    });
+    *index.exclude_cache.lock() = Some(Arc::clone(&built));
+    built
 }
 
 #[inline]
-fn matches_exclude_pattern(lower_name: &str, pat: &str) -> bool {
-    if !pat.contains('*') {
-        return lower_name == pat;
-    }
-    if pat.starts_with('*') && pat.ends_with('*') && pat.len() >= 2 {
-        let mid = &pat[1..pat.len() - 1];
-        return lower_name.contains(mid);
-    }
-    if let Some(suf) = pat.strip_prefix('*') {
-        return lower_name.ends_with(suf);
-    }
-    if let Some(pre) = pat.strip_suffix('*') {
-        return lower_name.starts_with(pre);
-    }
-    lower_name == pat
-}
-
-#[inline]
-fn has_live_unexcluded_chain(
-    index: &SearchIndex,
-    entry_id: u32,
-    excluded_dirs: &FxHashSet<u32>,
-) -> bool {
-    let idx = entry_id as usize;
-    if idx >= index.flags.len() || (index.flags[idx] & FLAG_DELETED != 0) {
-        return false;
-    }
-    if excluded_dirs.contains(&entry_id) {
-        return false;
-    }
-    let mut cur = index.parents[idx];
-    let mut guard = 0u32;
-    while cur != NO_PARENT && guard < 256 {
-        let cidx = cur as usize;
-        if cidx >= index.flags.len() || (index.flags[cidx] & FLAG_DELETED != 0) {
-            return false;
-        }
-        if excluded_dirs.contains(&cur) {
-            return false;
-        }
-        cur = index.parents[cidx];
-        guard += 1;
-    }
-    true
+fn matches_no_path_excludes(index: &SearchIndex, id: u32, path_excludes: &[String]) -> bool {
+    let full = to_lowercase_fast(&index.full_path(id).to_string_lossy());
+    !path_excludes.iter().any(|p| full.contains(p.as_str()))
 }
 
 pub fn materialize_rows(
@@ -1111,9 +1178,9 @@ pub fn collect_matching_file_ids(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let expr = parse_query_with_options(query, now_secs, false, SearchModes::default());
-    let excl_set = build_excluded_dir_set(index, excludes);
+    let mask = get_or_build_exclude_mask(index, excludes);
     let path_excludes = collect_path_excludes(excludes);
-    let name_excludes = collect_name_excludes(excludes);
+    let is_match_all = matches!(expr, QueryExpr::Pred(FilterPred::MatchAll));
 
     let total = index.len();
     const CHUNK_SIZE: usize = 16_384;
@@ -1129,27 +1196,34 @@ pub fn collect_matching_file_ids(
             let end = (start + CHUNK_SIZE).min(total);
             let mut local = Vec::new();
             let mut mctx = MatchCtx::new();
-            for id in start..end {
-                let flags = index.flags[id];
-                if flags & FLAG_DELETED != 0
-                    || flags & FLAG_DIR != 0
-                    || index.parents[id] == NO_PARENT
-                    || index.entry_size(id as u32) == 0
-                {
-                    continue;
+            if is_match_all {
+                for id in start..end {
+                    let flags = index.flags[id];
+                    let uid = id as u32;
+                    if flags & (FLAG_DELETED | FLAG_DIR) == 0
+                        && index.parents[id] != NO_PARENT
+                        && !mask.is_hidden(uid)
+                        && index.entry_size(uid) > 0
+                    {
+                        local.push(uid);
+                    }
                 }
-                if !name_excludes.is_empty() {
-                    write_lowercase_into(index.name(id as u32), &mut mctx.lower_buf);
-                    if name_excludes
-                        .iter()
-                        .any(|pat| matches_exclude_pattern(&mctx.lower_buf, pat))
+            } else {
+                for id in start..end {
+                    let flags = index.flags[id];
+                    let uid = id as u32;
+                    if flags & (FLAG_DELETED | FLAG_DIR) != 0
+                        || index.parents[id] == NO_PARENT
+                        || index.entry_size(uid) == 0
                     {
                         continue;
                     }
-                }
-                mctx.fuzzy_score = 0;
-                if eval_expr(index, id as u32, &expr, &mut mctx, ContentPolicy::InlineDisk) {
-                    local.push(id as u32);
+                    mctx.fuzzy_score = 0;
+                    if eval_expr(index, uid, &expr, &mut mctx, ContentPolicy::InlineDisk)
+                        && !mask.is_hidden(uid)
+                    {
+                        local.push(uid);
+                    }
                 }
             }
             local
@@ -1160,10 +1234,13 @@ pub fn collect_matching_file_ids(
         return None;
     }
 
-    let filtered: Vec<u32> = ids
-        .into_par_iter()
-        .filter(|&id| passes_chain_and_path_excludes(index, id, &excl_set, &path_excludes))
-        .collect();
+    let filtered: Vec<u32> = if path_excludes.is_empty() {
+        ids
+    } else {
+        ids.into_par_iter()
+            .filter(|&id| matches_no_path_excludes(index, id, &path_excludes))
+            .collect()
+    };
 
     Some(filtered)
 }
@@ -1805,5 +1882,58 @@ mod tests {
         assert_eq!(execute_query(&idx_guard, "attrib:h", &QueryOptions::default(), None).total_hits, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cjk_and_unicode_queries_do_not_panic_and_match_correctly() {
+        let mut idx = SearchIndex::with_capacity(16);
+        let vol = idx.add_volume(VolumeInfo {
+            id: 0,
+            root_label: "C:".into(),
+            volume_guid: String::new(),
+            journal_id: 0,
+            next_usn: 0,
+            root_entry_id: 0,
+            is_ntfs: true,
+        });
+        let root = idx.insert_entry(vol, Some(5), NO_PARENT, ".", 0, 0, FLAG_DIR);
+        let docs = idx.insert_entry(vol, Some(10), root, "项目文档", 0, 1000, FLAG_DIR);
+        idx.insert_entry(vol, Some(11), docs, "数据报告.txt", 128, 2000, 0);
+        idx.insert_entry(vol, Some(12), docs, "論文メモ.md", 64, 2000, 0);
+        idx.insert_entry(vol, Some(13), docs, "보고서.pdf", 256, 2000, 0);
+
+        for q in ["数据", "论文", "文件", "报告", "ext:txt 数据", "path:项目 报告", "論文", "보고서"] {
+            let res = execute_query(&idx, q, &QueryOptions::default(), None);
+            if q == "数据" || q == "ext:txt 数据" {
+                assert_eq!(res.total_hits, 1, "query `{q}`");
+            }
+        }
+    }
+
+    #[test]
+    fn exclude_bitmap_cache_handles_nested_dirs_and_rebuilds_on_revision() {
+        let mut idx = build_sample_index();
+        let git_id = 2u32;
+        let sub_under_git = idx.insert_entry(0, Some(99), git_id, "objects", 0, 1000, FLAG_DIR);
+        idx.insert_entry(0, Some(100), sub_under_git, "pack.idx", 64, 1000, 0);
+
+        let opts = QueryOptions {
+            excludes: vec![".git".into(), "*.txt".into()],
+            ..Default::default()
+        };
+        let r1 = execute_query(&idx, "pack.idx", &opts, None);
+        assert_eq!(r1.total_hits, 0);
+        assert!(idx.exclude_cache.lock().is_some());
+
+        // Switching excludes invalidates cleanly
+        let r2 = execute_query(&idx, "pack.idx", &QueryOptions::default(), None);
+        assert_eq!(r2.total_hits, 1);
+
+        // Switching back hits cache and mutating index invalidates via revision
+        let _ = execute_query(&idx, "", &opts, None);
+        let root_id = 0u32;
+        idx.insert_entry(0, Some(101), root_id, "fresh.rs", 32, 3000, 0);
+        let r3 = execute_query(&idx, "fresh.rs", &opts, None);
+        assert_eq!(r3.total_hits, 1);
     }
 }

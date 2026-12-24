@@ -114,16 +114,42 @@ pub const ICON_FOLDER_STROKE: Color32 = Color32::from_rgb(202, 138, 4);
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    if let Ok(segoe) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("segoe".into(), Arc::new(FontData::from_owned(segoe)));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "segoe".into());
+    let mut append_proportional = |name: &str, path: &str, make_primary: bool| {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            let list = fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default();
+            if make_primary {
+                list.insert(0, name.into());
+            } else {
+                list.push(name.into());
+            }
+        }
+    };
+
+    #[cfg(windows)]
+    {
+        append_proportional("segoe", r"C:\Windows\Fonts\segoeui.ttf", true);
+        append_proportional("cjk_zh", r"C:\Windows\Fonts\msyh.ttc", false);
+        append_proportional("cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", false);
+        append_proportional("cjk_ko", r"C:\Windows\Fonts\malgun.ttf", false);
+        append_proportional("indic", r"C:\Windows\Fonts\Nirmala.ttf", false);
     }
+    #[cfg(target_os = "macos")]
+    {
+        append_proportional("sf_sys", "/System/Library/Fonts/SFNS.ttf", true);
+        append_proportional("cjk_zh", "/System/Library/Fonts/PingFang.ttc", false);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        append_proportional("noto_sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", false);
+        append_proportional("noto_cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false);
+    }
+
     if let Ok(consolas) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
         fonts
             .font_data

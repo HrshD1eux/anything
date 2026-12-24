@@ -171,6 +171,7 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
             base_revision: 0,
             batch: FolderDeltaBatch::default(),
         }),
+        exclude_cache: Mutex::new(None),
     };
     idx.shrink_to_fit();
     Ok(idx)

@@ -2,6 +2,7 @@
 
 mod config;
 mod efu;
+mod i18n;
 mod icons;
 mod preview;
 mod shell;
@@ -34,6 +35,7 @@ use crate::config::{
     default_custom_filters, default_excludes, AppConfig, Bookmark, CustomFilter, HotkeyChoice,
     ThemeKind,
 };
+use crate::i18n::LocaleCatalog;
 use crate::icons::{
     app_icon_data, paint_search_icon, paint_sort_chevron, paint_status_dot, paint_typed_entry_icon,
 };
@@ -76,6 +78,20 @@ impl TypeFilter {
         TypeFilter::Archives,
         TypeFilter::Code,
     ];
+
+    fn label_key(self) -> &'static str {
+        match self {
+            TypeFilter::All => "filter.all",
+            TypeFilter::Folders => "filter.folders",
+            TypeFilter::Files => "filter.files",
+            TypeFilter::Documents => "filter.documents",
+            TypeFilter::Images => "filter.images",
+            TypeFilter::Audio => "filter.audio",
+            TypeFilter::Video => "filter.video",
+            TypeFilter::Archives => "filter.archives",
+            TypeFilter::Code => "filter.code",
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -435,6 +451,8 @@ struct SearchApp {
     explorer_menu_enabled: bool,
     tabs: Vec<SearchTab>,
     active_tab: usize,
+    locale: LocaleCatalog,
+    available_locales: Vec<(String, String)>,
     export_path_draft: String,
     export_format: ExportFormat,
     export_loading: bool,
@@ -494,6 +512,8 @@ impl SearchApp {
         }
         install_fonts(&cc.egui_ctx);
         let pal = apply_theme(&cc.egui_ctx, config.theme);
+        let locale = LocaleCatalog::load(&config.language);
+        let available_locales = LocaleCatalog::discover_available();
 
         let is_standalone_walk = local_index.is_some();
         let (req_tx, req_rx) = mpsc::channel::<WorkerReq>();
@@ -599,6 +619,8 @@ impl SearchApp {
             explorer_menu_enabled: shell::is_explorer_menu_enabled(),
             tabs: vec![initial_tab],
             active_tab: 0,
+            locale,
+            available_locales,
             export_path_draft: default_export,
             export_format: ExportFormat::Csv,
             export_loading: false,
@@ -644,6 +666,14 @@ impl SearchApp {
             AppView::Duplicates => app.dispatch_duplicates(),
         }
         app
+    }
+
+    fn tr<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
+        self.locale.tr(key, fallback)
+    }
+
+    fn tr_fmt(&self, key: &str, fallback: &str, vars: &[(&str, &str)]) -> String {
+        self.locale.tr_fmt(key, fallback, vars)
     }
 
     fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
@@ -1372,6 +1402,7 @@ impl SearchApp {
             self.show_options_dialog = !self.show_options_dialog;
             if self.show_options_dialog {
                 self.explorer_menu_enabled = shell::is_explorer_menu_enabled();
+                self.available_locales = LocaleCatalog::discover_available();
                 self.dispatch_get_includes();
                 self.dispatch_get_content_roots();
                 self.dispatch_get_http_config();
@@ -1628,13 +1659,13 @@ impl SearchApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (mode, label) in [
-                    (AppView::Search, "Search"),
-                    (AppView::DiskUsage, "Disk Usage"),
-                    (AppView::Duplicates, "Duplicates"),
+                    (AppView::Search, self.tr("nav.search", "Search").to_string()),
+                    (AppView::DiskUsage, self.tr("nav.disk_usage", "Disk Usage").to_string()),
+                    (AppView::Duplicates, self.tr("nav.duplicates", "Duplicates").to_string()),
                 ] {
                     let active = self.view == mode;
                     let btn = egui::Button::new(
-                        egui::RichText::new(label)
+                        egui::RichText::new(&label)
                             .size(12.5)
                             .color(if active { p.text_primary } else { p.text_secondary }),
                     )
@@ -1695,15 +1726,16 @@ impl SearchApp {
                     );
                     let clear_reserve = if self.query.is_empty() { 4.0 } else { 44.0 };
                     let edit_w = ((frame_w - 44.0) - clear_reserve).max(60.0);
+                    let search_hint = self
+                        .tr(
+                            "header.search_hint",
+                            "Search files (ext:rs, size:>10mb, content:\"TODO\", fuzzy:...)",
+                        )
+                        .to_string();
                     let edit = egui::TextEdit::singleline(&mut self.query)
                         .frame(false)
                         .desired_width(edit_w)
-                        .hint_text(
-                            egui::RichText::new(
-                                "Search files (ext:rs, size:>10mb, content:\"TODO\", fuzzy:...)",
-                            )
-                            .color(p.text_muted),
-                        )
+                        .hint_text(egui::RichText::new(search_hint).color(p.text_muted))
                         .font(egui::FontId::proportional(14.0))
                         .text_color(p.text_primary);
                     let resp = ui.add(edit);
@@ -1748,7 +1780,7 @@ impl SearchApp {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let status_btn = egui::Button::new(
-                egui::RichText::new("Index").size(12.0).color(p.text_secondary),
+                egui::RichText::new(self.tr("header.index", "Index")).size(12.0).color(p.text_secondary),
             )
             .corner_radius(CornerRadius::same(6));
             if ui.add(status_btn).clicked() {
@@ -1756,24 +1788,25 @@ impl SearchApp {
                 self.show_status_dialog = true;
             }
 
-            let help_btn = toggle_pill("Help", self.show_help_dialog, p);
+            let help_btn = toggle_pill(self.tr("header.help", "Help"), self.show_help_dialog, p);
             if ui
                 .add(help_btn)
-                .on_hover_text("Keyboard shortcuts & query syntax (F1)")
+                .on_hover_text(self.tr("header.help_tooltip", "Keyboard shortcuts & query syntax (F1)"))
                 .clicked()
             {
                 self.show_help_dialog = !self.show_help_dialog;
             }
 
-            let opts_btn = toggle_pill("Options", self.show_options_dialog, p);
+            let opts_btn = toggle_pill(self.tr("header.options", "Options"), self.show_options_dialog, p);
             if ui
                 .add(opts_btn)
-                .on_hover_text("Theme, Hotkey, HTTP/ETP Servers, Columns & Includes (Ctrl+P)")
+                .on_hover_text(self.tr("header.options_tooltip", "Theme, Hotkey, HTTP/ETP Servers, Columns & Includes (Ctrl+P)"))
                 .clicked()
             {
                 self.show_options_dialog = !self.show_options_dialog;
                 if self.show_options_dialog {
                     self.explorer_menu_enabled = shell::is_explorer_menu_enabled();
+                    self.available_locales = LocaleCatalog::discover_available();
                     self.dispatch_get_includes();
                     self.dispatch_get_content_roots();
                     self.dispatch_get_http_config();
@@ -1821,8 +1854,8 @@ impl SearchApp {
 
                     if self.view == AppView::Search {
                         if ui
-                            .add(toggle_pill("Case", self.search_modes.match_case, p))
-                            .on_hover_text("Match Case (Ctrl+I)")
+                            .add(toggle_pill(self.tr("mode.case", "Case"), self.search_modes.match_case, p))
+                            .on_hover_text(self.tr("mode.case_tooltip", "Match Case (Ctrl+I)"))
                             .clicked()
                         {
                             self.search_modes.match_case = !self.search_modes.match_case;
@@ -1831,8 +1864,8 @@ impl SearchApp {
                         }
 
                         if ui
-                            .add(toggle_pill("Path", self.search_modes.match_path, p))
-                            .on_hover_text("Match full path as well as filename (Ctrl+U)")
+                            .add(toggle_pill(self.tr("mode.path", "Path"), self.search_modes.match_path, p))
+                            .on_hover_text(self.tr("mode.path_tooltip", "Match full path as well as filename (Ctrl+U)"))
                             .clicked()
                         {
                             self.search_modes.match_path = !self.search_modes.match_path;
@@ -1841,8 +1874,8 @@ impl SearchApp {
                         }
 
                         if ui
-                            .add(toggle_pill("Word", self.search_modes.whole_word, p))
-                            .on_hover_text("Match Whole Word (Ctrl+B)")
+                            .add(toggle_pill(self.tr("mode.word", "Word"), self.search_modes.whole_word, p))
+                            .on_hover_text(self.tr("mode.word_tooltip", "Match Whole Word (Ctrl+B)"))
                             .clicked()
                         {
                             self.search_modes.whole_word = !self.search_modes.whole_word;
@@ -1851,8 +1884,8 @@ impl SearchApp {
                         }
 
                         if ui
-                            .add(toggle_pill("Regex", self.search_modes.regex_mode, p))
-                            .on_hover_text("Treat search as regular expression (Ctrl+R)")
+                            .add(toggle_pill(self.tr("mode.regex", "Regex"), self.search_modes.regex_mode, p))
+                            .on_hover_text(self.tr("mode.regex_tooltip", "Treat search as regular expression (Ctrl+R)"))
                             .clicked()
                         {
                             self.search_modes.regex_mode = !self.search_modes.regex_mode;
@@ -1860,15 +1893,15 @@ impl SearchApp {
                             self.dispatch_fetch(0);
                         }
 
-                        if ui.add(toggle_pill("Fuzzy", self.fuzzy_mode, p)).clicked() {
+                        if ui.add(toggle_pill(self.tr("mode.fuzzy", "Fuzzy"), self.fuzzy_mode, p)).clicked() {
                             self.fuzzy_mode = !self.fuzzy_mode;
                             self.select_single_row(Some(0));
                             self.dispatch_fetch(0);
                         }
 
                         if ui
-                            .add(toggle_pill("Details", self.show_details_pane, p))
-                            .on_hover_text("Toggle Preview pane (Alt+P)")
+                            .add(toggle_pill(self.tr("mode.details", "Details"), self.show_details_pane, p))
+                            .on_hover_text(self.tr("mode.details_tooltip", "Toggle Preview pane (Alt+P)"))
                             .clicked()
                         {
                             self.show_details_pane = !self.show_details_pane;
@@ -1956,8 +1989,9 @@ impl SearchApp {
                         for filter in TypeFilter::ALL {
                             let active =
                                 self.type_filter == filter && self.active_custom_filter.is_none();
+                            let flabel = self.tr(filter.label_key(), filter.label());
                             let pill = egui::Button::new(
-                                egui::RichText::new(filter.label())
+                                egui::RichText::new(flabel)
                                     .size(12.0)
                                     .color(if active { p.accent_blue } else { p.text_secondary }),
                             )
@@ -4087,7 +4121,36 @@ impl SearchApp {
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label("Global toggle hotkey:");
+                        ui.label(self.tr("options.language_label", "Language:"));
+                        let cur_lang_lbl = self
+                            .available_locales
+                            .iter()
+                            .find(|(c, _)| *c == self.config.language)
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| self.locale.display_name.clone());
+                        let mut picked_lang = self.config.language.clone();
+                        egui::ComboBox::from_id_salt("options_lang_combo")
+                            .selected_text(cur_lang_lbl)
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for (code, disp) in &self.available_locales {
+                                    ui.selectable_value(&mut picked_lang, code.clone(), disp);
+                                }
+                            });
+                        if picked_lang != self.config.language {
+                            self.config.language = picked_lang.clone();
+                            self.locale = LocaleCatalog::load(&picked_lang);
+                            save_cfg = true;
+                        }
+                        if ui.small_button("Refresh").clicked() {
+                            self.available_locales = LocaleCatalog::discover_available();
+                            self.locale = LocaleCatalog::load(&self.config.language);
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(self.tr("options.hotkey_label", "Global toggle hotkey:"));
                         let mut hk = self.config.hotkey;
                         egui::ComboBox::from_id_salt("options_hotkey_combo")
                             .selected_text(hk.label())

@@ -102,6 +102,8 @@ try {
     Copy-Item -Force "target\release\anything-cli.exe" "$portableDir\anything-cli.exe"
     Copy-Item -Force "README.md" "$portableDir\README.md"
     Copy-Item -Force "LICENSE" "$portableDir\LICENSE"
+    New-Item -ItemType Directory -Force -Path "$portableDir\locales" | Out-Null
+    Copy-Item -Force "crates\anything-ui\locales\*.json" "$portableDir\locales\"
     Set-Content -Encoding UTF8 -Path "$portableDir\anything.portable" -Value "portable=true"
 
 @"

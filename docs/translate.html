@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Translate Anything — Community Localization Editor</title>
+  <meta name="description" content="Translate Anything into your language directly in the browser. Export ready-to-use JSON locale packs or submit them directly to GitHub.">
+  <link rel="icon" href="favicon.ico?v=2" sizes="any">
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .tr-controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin: 20px 0 16px;
+      padding: 16px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .tr-field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 5px;
+    }
+    .tr-field input, .tr-field select {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      font-size: 13.5px;
+      font-family: inherit;
+      background: var(--bg-page);
+      color: var(--text);
+    }
+    .tr-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 18px;
+    }
+    .tr-progress-wrap {
+      flex: 1 1 240px;
+      min-width: 220px;
+    }
+    .tr-progress-track {
+      height: 8px;
+      background: var(--bg-code);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .tr-progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 150ms ease;
+    }
+    .tr-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tr-group {
+      margin-top: 22px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--bg-card);
+    }
+    .tr-group-head {
+      padding: 10px 14px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .tr-row {
+      display: grid;
+      grid-template-columns: 1fr 1.1fr;
+      gap: 14px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      align-items: start;
+    }
+    .tr-row:last-child {
+      border-bottom: none;
+    }
+    @media (max-width: 760px) {
+      .tr-row { grid-template-columns: 1fr; }
+    }
+    .tr-key {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      word-break: break-all;
+    }
+    .tr-en {
+      font-size: 13.5px;
+      color: var(--text);
+      white-space: pre-wrap;
+    }
+    .tr-input {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      font-size: 13.5px;
+      font-family: inherit;
+      resize: vertical;
+      min-height: 38px;
+      background: var(--bg-page);
+      color: var(--text);
+    }
+    .tr-input.filled {
+      border-color: #86efac;
+      background: #f0fdf4;
+    }
+    .tr-warn {
+      margin-top: 4px;
+      font-size: 11.5px;
+      color: #b45309;
+    }
+    .tr-badge {
+      display: inline-block;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-right: 4px;
+    }
+    .tr-toast {
+      margin-left: 8px;
+      font-size: 13px;
+      color: #15803d;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="index.html">
+        <img class="brand-icon" src="assets/icon.png" alt="Anything icon" width="26" height="26">
+        <span>Anything</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html">Home</a>
+        <a href="index.html#downloads">Downloads</a>
+        <a href="https://github.com/HrshD1eux/anything/blob/main/CONTRIBUTING.md#localization--translating-anything" target="_blank" rel="noopener">Guide</a>
+        <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="padding: 36px 24px 64px;">
+    <h1 style="margin: 0 0 8px; font-size: 28px;">Translate Anything</h1>
+    <p style="margin: 0 0 14px; color: var(--text-secondary); max-width: 780px;">
+      Translate interface strings right here in your browser—no Git or compiler needed. Drafts auto-save locally.
+      Keep tokens like <code class="mono">{count}</code>, <code class="mono">{name}</code>, <code class="mono">{n}</code>, query keywords (<code class="mono">ext:</code>, <code class="mono">dm:</code>), and shortcut labels (<code class="mono">Ctrl+P</code>) untranslated.
+    </p>
+
+    <div class="tr-controls">
+      <div class="tr-field">
+        <label for="tr-lang-preset">Language Preset (BCP-47 code)</label>
+        <select id="tr-lang-preset">
+          <option value="zh-CN">Chinese Simplified (zh-CN)</option>
+          <option value="zh-TW">Chinese Traditional (zh-TW)</option>
+          <option value="ja">Japanese (ja)</option>
+          <option value="ko">Korean (ko)</option>
+          <option value="de">German (de)</option>
+          <option value="fr">French (fr)</option>
+          <option value="es">Spanish (es)</option>
+          <option value="pt-BR">Portuguese Brazil (pt-BR)</option>
+          <option value="ru">Russian (ru)</option>
+          <option value="hi">Hindi (hi)</option>
+          <option value="ar">Arabic (ar)</option>
+          <option value="custom">Custom code...</option>
+        </select>
+      </div>
+      <div class="tr-field">
+        <label for="tr-lang-code">Locale Filename (<code class="mono">&lt;code&gt;.json</code>)</label>
+        <input id="tr-lang-code" type="text" value="zh-CN" placeholder="e.g. de, fr, zh-CN">
+      </div>
+      <div class="tr-field">
+        <label for="tr-filter-mode">View Filter</label>
+        <select id="tr-filter-mode">
+          <option value="all">All strings</option>
+          <option value="missing">Missing translations only</option>
+          <option value="translated">Translated only</option>
+        </select>
+      </div>
+      <div class="tr-field">
+        <label for="tr-search">Search Key or English Text</label>
+        <input id="tr-search" type="search" placeholder="Filter strings...">
+      </div>
+    </div>
+
+    <div class="tr-bar">
+      <div class="tr-progress-wrap">
+        <div style="font-size: 13px; font-weight: 600;">
+          <span id="tr-count">Loading catalog...</span>
+          <span id="tr-toast" class="tr-toast"></span>
+        </div>
+        <div class="tr-progress-track"><div id="tr-progress" class="tr-progress-fill"></div></div>
+      </div>
+      <div class="tr-actions">
+        <button type="button" class="btn" id="tr-load-existing">Load Existing from GitHub</button>
+        <label class="btn" style="cursor: pointer;">
+          Import JSON <input id="tr-import-file" type="file" accept=".json" style="display: none;">
+        </label>
+        <button type="button" class="btn" id="tr-download">Download <span id="tr-dl-name" class="mono">zh-CN.json</span></button>
+        <button type="button" class="btn btn-primary" id="tr-submit-gh">Copy JSON &amp; Submit on GitHub</button>
+      </div>
+    </div>
+
+    <div id="tr-groups">Loading <code class="mono">en.json</code>...</div>
+  </main>
+
+  <script>
+    (function () {
+      const EN_URL = "https://raw.githubusercontent.com/HrshD1eux/anything/main/crates/anything-ui/locales/en.json";
+      const REPO_RAW_LOCALES = "https://raw.githubusercontent.com/HrshD1eux/anything/main/crates/anything-ui/locales/";
+      const GROUP_TITLES = {
+        _meta: "Language Metadata (Name shown in Options)",
+        nav: "Navigation Tabs",
+        header: "Header & Search Input",
+        mode: "Mode Toggles & Toolbar Actions",
+        filter: "Category & Custom Filters",
+        tab: "Search Tabs",
+        table: "Results Table Columns & Menus",
+        menu: "File Context Menu",
+        details: "Details & Preview Pane",
+        preview: "Preview Errors",
+        banner: "Active Filter Banners",
+        service: "Background Service Setup",
+        du: "Disk Usage Analyzer",
+        dupes: "Duplicate Finder",
+        dialog: "Dialogs (Rename, Export, Excludes, Bookmarks, Index Status)",
+        options: "Options Window",
+        help: "Help Window & Syntax Reference",
+        status: "Status Bar",
+        toast: "Toast Notifications"
+      };
+
+      let enCatalog = {};
+      let translations = {};
+
+      const presetEl = document.getElementById("tr-lang-preset");
+      const codeEl = document.getElementById("tr-lang-code");
+      const filterEl = document.getElementById("tr-filter-mode");
+      const searchEl = document.getElementById("tr-search");
+      const groupsEl = document.getElementById("tr-groups");
+      const countEl = document.getElementById("tr-count");
+      const progEl = document.getElementById("tr-progress");
+      const dlNameEl = document.getElementById("tr-dl-name");
+      const toastEl = document.getElementById("tr-toast");
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        setTimeout(() => { if (toastEl.textContent === msg) toastEl.textContent = ""; }, 3500);
+      }
+
+      function cleanCode() {
+        return (codeEl.value || "lang").trim().replace(/[^A-Za-z0-9_-]/g, "") || "lang";
+      }
+
+      function storageKey() {
+        return "anything_tr_draft_" + cleanCode();
+      }
+
+      function loadDraft() {
+        try {
+          const raw = localStorage.getItem(storageKey());
+          translations = raw ? JSON.parse(raw) : {};
+        } catch {
+          translations = {};
+        }
+      }
+
+      function saveDraft() {
+        try {
+          localStorage.setItem(storageKey(), JSON.stringify(translations));
+        } catch {}
+      }
+
+      function extractPlaceholders(str) {
+        const matches = str.match(/\{[a-zA-Z0-9_]+\}/g);
+        return matches ? Array.from(new Set(matches)) : [];
+      }
+
+      function buildExportObject() {
+        const out = {};
+        for (const key of Object.keys(enCatalog)) {
+          const val = translations[key];
+          if (typeof val === "string" && val.trim().length > 0) {
+            out[key] = val;
+          }
+        }
+        return out;
+      }
+
+      function updateProgress() {
+        const keys = Object.keys(enCatalog);
+        const done = keys.filter(k => (translations[k] || "").trim().length > 0).length;
+        const pct = keys.length ? Math.round((done / keys.length) * 100) : 0;
+        countEl.textContent = `${done} / ${keys.length} strings translated (${pct}%)`;
+        progEl.style.width = `${pct}%`;
+        dlNameEl.textContent = `${cleanCode()}.json`;
+      }
+
+      function render() {
+        updateProgress();
+        const mode = filterEl.value;
+        const needle = searchEl.value.trim().toLowerCase();
+        const grouped = new Map();
+
+        for (const [key, enVal] of Object.entries(enCatalog)) {
+          const trVal = (translations[key] || "").trim();
+          if (mode === "missing" && trVal.length > 0) continue;
+          if (mode === "translated" && trVal.length === 0) continue;
+          if (needle && !key.toLowerCase().includes(needle) && !enVal.toLowerCase().includes(needle)) continue;
+
+          const prefix = key.split(".")[0];
+          if (!grouped.has(prefix)) grouped.set(prefix, []);
+          grouped.get(prefix).push([key, enVal]);
+        }
+
+        if (grouped.size === 0) {
+          groupsEl.innerHTML = '<div class="note-box">No strings match the current filter.</div>';
+          return;
+        }
+
+        groupsEl.innerHTML = "";
+        for (const [prefix, items] of grouped.entries()) {
+          const sec = document.createElement("section");
+          sec.className = "tr-group";
+          const head = document.createElement("div");
+          head.className = "tr-group-head";
+          head.innerHTML = `<span>${GROUP_TITLES[prefix] || prefix}</span><span class="mono" style="font-size:12px;color:var(--text-muted)">${items.length}</span>`;
+          sec.appendChild(head);
+
+          for (const [key, enVal] of items) {
+            const row = document.createElement("div");
+            row.className = "tr-row";
+
+            const left = document.createElement("div");
+            const kDiv = document.createElement("div");
+            kDiv.className = "tr-key mono";
+            kDiv.textContent = key;
+            left.appendChild(kDiv);
+
+            const placeholders = extractPlaceholders(enVal);
+            if (placeholders.length > 0) {
+              const pWrap = document.createElement("div");
+              pWrap.style.marginBottom = "4px";
+              for (const ph of placeholders) {
+                const badge = document.createElement("span");
+                badge.className = "tr-badge mono";
+                badge.textContent = ph;
+                pWrap.appendChild(badge);
+              }
+              left.appendChild(pWrap);
+            }
+
+            const enDiv = document.createElement("div");
+            enDiv.className = "tr-en";
+            enDiv.textContent = enVal;
+            left.appendChild(enDiv);
+
+            const right = document.createElement("div");
+            const input = document.createElement("textarea");
+            input.className = "tr-input" + ((translations[key] || "").trim() ? " filled" : "");
+            input.placeholder = "Translate into " + cleanCode() + "...";
+            input.value = translations[key] || "";
+            const warn = document.createElement("div");
+            warn.className = "tr-warn";
+
+            const checkWarn = () => {
+              const missing = placeholders.filter(ph => input.value.trim() && !input.value.includes(ph));
+              warn.textContent = missing.length ? `Keep placeholder(s): ${missing.join(", ")}` : "";
+            };
+            checkWarn();
+
+            input.addEventListener("input", () => {
+              translations[key] = input.value;
+              input.className = "tr-input" + (input.value.trim() ? " filled" : "");
+              saveDraft();
+              updateProgress();
+              checkWarn();
+            });
+
+            right.appendChild(input);
+            right.appendChild(warn);
+            row.appendChild(left);
+            row.appendChild(right);
+            sec.appendChild(row);
+          }
+          groupsEl.appendChild(sec);
+        }
+      }
+
+      presetEl.addEventListener("change", () => {
+        if (presetEl.value !== "custom") {
+          codeEl.value = presetEl.value;
+          loadDraft();
+          render();
+        }
+      });
+      codeEl.addEventListener("input", () => { loadDraft(); render(); });
+      filterEl.addEventListener("change", render);
+      searchEl.addEventListener("input", render);
+
+      document.getElementById("tr-load-existing").addEventListener("click", async () => {
+        const code = cleanCode();
+        try {
+          const resp = await fetch(`${REPO_RAW_LOCALES}${code}.json`);
+          if (!resp.ok) throw new Error("not found");
+          const existing = await resp.json();
+          translations = Object.assign({}, translations, existing);
+          saveDraft();
+          render();
+          showToast(`Loaded existing ${code}.json`);
+        } catch {
+          showToast(`No ${code}.json on repo yet — starting from draft`);
+        }
+      });
+
+      document.getElementById("tr-import-file").addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const imported = JSON.parse(await file.text());
+          translations = Object.assign({}, translations, imported);
+          saveDraft();
+          render();
+          showToast(`Imported ${file.name}`);
+        } catch {
+          showToast("Invalid JSON file");
+        }
+      });
+
+      document.getElementById("tr-download").addEventListener("click", () => {
+        const code = cleanCode();
+        const json = JSON.stringify(buildExportObject(), null, 2) + "\n";
+        const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${code}.json`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        showToast(`Downloaded ${code}.json`);
+      });
+
+      document.getElementById("tr-submit-gh").addEventListener("click", async () => {
+        const code = cleanCode();
+        const payload = buildExportObject();
+        const json = JSON.stringify(payload, null, 2) + "\n";
+        try {
+          await navigator.clipboard.writeText(json);
+          showToast(`Copied ${code}.json to clipboard — paste or upload on GitHub!`);
+        } catch {
+          showToast(`Download ${code}.json and attach/paste on GitHub.`);
+        }
+        const uploadUrl = `https://github.com/HrshD1eux/anything/new/main/crates/anything-ui/locales?filename=${encodeURIComponent(code + ".json")}`;
+        window.open(uploadUrl, "_blank", "noopener");
+      });
+
+      async function init() {
+        try {
+          const resp = await fetch(EN_URL);
+          if (!resp.ok) throw new Error(resp.status);
+          enCatalog = await resp.json();
+        } catch {
+          groupsEl.innerHTML = '<div class="note-box">Could not load source catalog from GitHub. Please check your connection or reload.</div>';
+          return;
+        }
+        loadDraft();
+        render();
+      }
+      init();
+    })();
+  </script>
+</body>
+</html>

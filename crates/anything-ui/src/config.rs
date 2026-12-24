@@ -113,6 +113,7 @@ pub fn default_custom_filters() -> Vec<CustomFilter> {
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub theme: ThemeKind,
+    pub language: String,
     pub hotkey: HotkeyChoice,
     pub always_on_top: bool,
     pub excludes_enabled: bool,
@@ -131,6 +132,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemeKind::Light,
+            language: "en".to_string(),
             hotkey: HotkeyChoice::AltSpace,
             always_on_top: false,
             excludes_enabled: true,
@@ -225,6 +227,7 @@ impl AppConfig {
 
         let mut cfg = Self {
             theme: ThemeKind::Light,
+            language: "en".to_string(),
             hotkey: HotkeyChoice::AltSpace,
             always_on_top: false,
             excludes_enabled: true,
@@ -252,6 +255,12 @@ impl AppConfig {
             };
             match k.trim() {
                 "theme" => cfg.theme = ThemeKind::from_str_lossy(v),
+                "language" => {
+                    let lang = v.trim();
+                    if !lang.is_empty() {
+                        cfg.language = lang.to_string();
+                    }
+                }
                 "hotkey" => cfg.hotkey = HotkeyChoice::from_str_lossy(v),
                 "always_on_top" => cfg.always_on_top = v.trim() == "true",
                 "excludes_enabled" => cfg.excludes_enabled = v.trim() != "false",
@@ -315,6 +324,7 @@ impl AppConfig {
         }
         let mut out = String::new();
         out.push_str(&format!("theme={}\n", self.theme.label().to_ascii_lowercase()));
+        out.push_str(&format!("language={}\n", self.language));
         out.push_str(&format!("hotkey={}\n", self.hotkey.id_str()));
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
         out.push_str(&format!("excludes_enabled={}\n", self.excludes_enabled));
