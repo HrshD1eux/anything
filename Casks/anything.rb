@@ -1,6 +1,6 @@
 cask "anything" do
-  version "0.6.0"
-  sha256 "5a65fa730be5778e44fa7ba35c9272a52d741d2d6fe00f53a60799523aef414d"
+  version "0.6.1"
+  sha256 "441831a9b1ef1fe4051199b513fb18bba20bbbf012ea8e5870189b277d8c8df2"
 
   url "https://github.com/HrshD1eux/anything/releases/download/v#{version}/Anything-#{version}-macos-arm64.dmg"
   name "Anything"

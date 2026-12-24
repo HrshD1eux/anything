@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 PackageIdentifier: HrshD1eux.Anything
-PackageVersion: 0.6.0
+PackageVersion: 0.6.1
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.19041.0
@@ -17,7 +17,7 @@ AppsAndFeaturesEntries:
     ProductCode: com.hrshd1eux.anything_is1
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/HrshD1eux/anything/releases/download/v0.6.0/Anything-0.6.0-win64-setup.exe
-    InstallerSha256: AC26466D44AF75A4025D0D6AB3F43F507AFA3C14FE8FF5C3AF14DC14944C4C38
+    InstallerUrl: https://github.com/HrshD1eux/anything/releases/download/v0.6.1/Anything-0.6.1-win64-setup.exe
+    InstallerSha256: C404DCCEFB3D261F56A87E902CAC1757AB6F21E304059A91BF08993F22BABD38
 ManifestType: installer
 ManifestVersion: 1.9.0
