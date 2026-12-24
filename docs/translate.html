@@ -176,18 +176,7 @@
       <div class="tr-field">
         <label for="tr-lang-preset">Language Preset (BCP-47 code)</label>
         <select id="tr-lang-preset">
-          <option value="zh-CN">Chinese Simplified (zh-CN)</option>
-          <option value="zh-TW">Chinese Traditional (zh-TW)</option>
-          <option value="ja">Japanese (ja)</option>
-          <option value="ko">Korean (ko)</option>
-          <option value="de">German (de)</option>
-          <option value="fr">French (fr)</option>
-          <option value="es">Spanish (es)</option>
-          <option value="pt-BR">Portuguese Brazil (pt-BR)</option>
-          <option value="ru">Russian (ru)</option>
-          <option value="hi">Hindi (hi)</option>
-          <option value="ar">Arabic (ar)</option>
-          <option value="custom">Custom code...</option>
+          <option value="custom">Custom BCP-47 code...</option>
         </select>
       </div>
       <div class="tr-field">
@@ -233,6 +222,107 @@
     (function () {
       const EN_URL = "https://raw.githubusercontent.com/HrshD1eux/anything/main/crates/anything-ui/locales/en.json";
       const REPO_RAW_LOCALES = "https://raw.githubusercontent.com/HrshD1eux/anything/main/crates/anything-ui/locales/";
+      const LANGUAGE_PRESETS = [
+        ["af", "Afrikaans", "Afrikaans"],
+        ["sq", "Albanian", "Shqip"],
+        ["am", "Amharic", "አማርኛ"],
+        ["ar", "Arabic", "العربية"],
+        ["hy", "Armenian", "Հայերեն"],
+        ["az", "Azerbaijani", "Azərbaycanca"],
+        ["eu", "Basque", "Euskara"],
+        ["be", "Belarusian", "Беларуская"],
+        ["bn", "Bengali", "বাংলা"],
+        ["bs", "Bosnian", "Bosanski"],
+        ["bg", "Bulgarian", "Български"],
+        ["my", "Burmese", "မြန်မာဘာသာ"],
+        ["ca", "Catalan", "Català"],
+        ["zh-CN", "Chinese (Simplified)", "简体中文"],
+        ["zh-TW", "Chinese (Traditional)", "繁體中文"],
+        ["zh-HK", "Chinese (Hong Kong)", "繁體中文（香港）"],
+        ["hr", "Croatian", "Hrvatski"],
+        ["cs", "Czech", "Čeština"],
+        ["da", "Danish", "Dansk"],
+        ["nl", "Dutch", "Nederlands"],
+        ["en-GB", "English (UK)", "English (UK)"],
+        ["en-US", "English (US)", "English (US)"],
+        ["eo", "Esperanto", "Esperanto"],
+        ["et", "Estonian", "Eesti"],
+        ["fil", "Filipino / Tagalog", "Filipino"],
+        ["fi", "Finnish", "Suomi"],
+        ["fr", "French", "Français"],
+        ["fr-CA", "French (Canada)", "Français (Canada)"],
+        ["gl", "Galician", "Galego"],
+        ["ka", "Georgian", "ქართული"],
+        ["de", "German", "Deutsch"],
+        ["el", "Greek", "Ελληνικά"],
+        ["gu", "Gujarati", "ગુજરાતી"],
+        ["ht", "Haitian Creole", "Kreyòl Ayisyen"],
+        ["ha", "Hausa", "Hausa"],
+        ["he", "Hebrew", "עברית"],
+        ["hi", "Hindi", "हिन्दी"],
+        ["hu", "Hungarian", "Magyar"],
+        ["is", "Icelandic", "Íslenska"],
+        ["ig", "Igbo", "Asụsụ Igbo"],
+        ["id", "Indonesian", "Bahasa Indonesia"],
+        ["ga", "Irish", "Gaeilge"],
+        ["it", "Italian", "Italiano"],
+        ["ja", "Japanese", "日本語"],
+        ["jv", "Javanese", "Basa Jawa"],
+        ["kn", "Kannada", "ಕನ್ನಡ"],
+        ["kk", "Kazakh", "Қазақ тілі"],
+        ["km", "Khmer", "ភាសាខ្មែរ"],
+        ["ko", "Korean", "한국어"],
+        ["ku", "Kurdish", "Kurdî"],
+        ["ky", "Kyrgyz", "Кыргызча"],
+        ["lo", "Lao", "ລາວ"],
+        ["lv", "Latvian", "Latviešu"],
+        ["lt", "Lithuanian", "Lietuvių"],
+        ["lb", "Luxembourgish", "Lëtzebuergesch"],
+        ["mk", "Macedonian", "Македонски"],
+        ["mg", "Malagasy", "Malagasy"],
+        ["ms", "Malay", "Bahasa Melayu"],
+        ["ml", "Malayalam", "മലയാളം"],
+        ["mt", "Maltese", "Malti"],
+        ["mr", "Marathi", "मराठी"],
+        ["mn", "Mongolian", "Монгол"],
+        ["ne", "Nepali", "नेपाली"],
+        ["nb", "Norwegian Bokmål", "Norsk bokmål"],
+        ["nn", "Norwegian Nynorsk", "Nynorsk"],
+        ["or", "Odia", "ଓଡ଼ିଆ"],
+        ["ps", "Pashto", "پښتو"],
+        ["fa", "Persian", "فارسی"],
+        ["pl", "Polish", "Polski"],
+        ["pt-BR", "Portuguese (Brazil)", "Português (Brasil)"],
+        ["pt-PT", "Portuguese (Portugal)", "Português (Portugal)"],
+        ["pa", "Punjabi", "ਪੰਜਾਬੀ"],
+        ["ro", "Romanian", "Română"],
+        ["ru", "Russian", "Русский"],
+        ["sr", "Serbian", "Српски"],
+        ["si", "Sinhala", "සිංහල"],
+        ["sk", "Slovak", "Slovenčina"],
+        ["sl", "Slovenian", "Slovenščina"],
+        ["so", "Somali", "Soomaali"],
+        ["es", "Spanish", "Español"],
+        ["es-419", "Spanish (Latin America)", "Español (Latinoamérica)"],
+        ["su", "Sundanese", "Basa Sunda"],
+        ["sw", "Swahili", "Kiswahili"],
+        ["sv", "Swedish", "Svenska"],
+        ["ta", "Tamil", "தமிழ்"],
+        ["te", "Telugu", "తెలుగు"],
+        ["th", "Thai", "ไทย"],
+        ["tr", "Turkish", "Türkçe"],
+        ["uk", "Ukrainian", "Українська"],
+        ["ur", "Urdu", "اردو"],
+        ["ug", "Uyghur", "ئۇيغۇرچە"],
+        ["uz", "Uzbek", "Oʻzbekcha"],
+        ["vi", "Vietnamese", "Tiếng Việt"],
+        ["cy", "Welsh", "Cymraeg"],
+        ["xh", "Xhosa", "isiXhosa"],
+        ["yi", "Yiddish", "ייִדיש"],
+        ["yo", "Yoruba", "Yorùbá"],
+        ["zu", "Zulu", "isiZulu"]
+      ];
+      const PRESET_MAP = new Map(LANGUAGE_PRESETS.map(([code, enName, natName]) => [code, { enName, natName }]));
       const GROUP_TITLES = {
         _meta: "Language Metadata (Name shown in Options)",
         nav: "Navigation Tabs",
@@ -281,6 +371,24 @@
         return "anything_tr_draft_" + cleanCode();
       }
 
+      function populatePresets() {
+        const customOpt = presetEl.querySelector('option[value="custom"]');
+        for (const [code, enName, natName] of LANGUAGE_PRESETS) {
+          const opt = document.createElement("option");
+          opt.value = code;
+          opt.textContent = `${enName} — ${natName} (${code})`;
+          presetEl.insertBefore(opt, customOpt);
+        }
+        presetEl.value = "zh-CN";
+      }
+
+      function applyPresetMeta(code) {
+        const meta = PRESET_MAP.get(code);
+        if (!meta) return;
+        if (!translations["_meta.language_name"]) translations["_meta.language_name"] = meta.enName;
+        if (!translations["_meta.native_name"]) translations["_meta.native_name"] = meta.natName;
+      }
+
       function loadDraft() {
         try {
           const raw = localStorage.getItem(storageKey());
@@ -288,6 +396,7 @@
         } catch {
           translations = {};
         }
+        applyPresetMeta(cleanCode());
       }
 
       function saveDraft() {
@@ -479,6 +588,7 @@
       });
 
       async function init() {
+        populatePresets();
         try {
           const resp = await fetch(EN_URL);
           if (!resp.ok) throw new Error(resp.status);
