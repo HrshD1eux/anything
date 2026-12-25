@@ -15,7 +15,8 @@ pub struct ScanStats {
 
 #[cfg(windows)]
 pub use volume::{
-    enumerate_ntfs_volumes, index_ntfs_volume, is_elevated, rescan_ntfs_volume, NtfsVolumeHandle,
+    enumerate_ntfs_volumes, index_ntfs_volume, index_ntfs_volumes_parallel, is_elevated,
+    rescan_ntfs_volume, NtfsVolumeHandle,
 };
 
 #[cfg(not(windows))]
@@ -43,6 +44,16 @@ pub fn index_ntfs_volume(
     _vol: &NtfsVolumeHandle,
 ) -> anyhow::Result<ScanStats> {
     anyhow::bail!("raw NTFS MFT scanning is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+pub fn index_ntfs_volumes_parallel(
+    _vols: &[NtfsVolumeHandle],
+) -> (
+    anything_core::SearchIndex,
+    Vec<(String, anyhow::Result<ScanStats>)>,
+) {
+    (anything_core::SearchIndex::with_capacity(0), Vec::new())
 }
 
 #[cfg(not(windows))]

@@ -76,6 +76,26 @@ impl StringArena {
     pub fn clear(&mut self) {
         self.bytes.clear();
     }
+
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[inline]
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+
+    #[inline]
+    pub fn reserve_bytes(&mut self, additional: usize) {
+        self.bytes.reserve(additional);
+    }
+
+    #[inline]
+    pub fn extend_from_arena(&mut self, other: &Self) {
+        self.bytes.extend_from_slice(&other.bytes);
+    }
 }
 
 /// Computes a fast case-insensitive FNV-1a hash of a file's extension (without leading dot).
@@ -204,14 +224,59 @@ pub fn find_ascii_ci(hay: &[u8], needle_lower: &[u8]) -> Option<usize> {
     None
 }
 
+/// Allocation-free case-insensitive equality (`pat_lower` already lowercase).
+#[inline]
+pub fn eq_str_ci(a: &str, pat_lower: &str, scratch: &mut String) -> bool {
+    if a.is_ascii() && pat_lower.is_ascii() {
+        return a.len() == pat_lower.len() && a.eq_ignore_ascii_case(pat_lower);
+    }
+    write_lowercase_into(a, scratch);
+    scratch == pat_lower
+}
+
+/// Allocation-free case-insensitive prefix check (`pat_lower` already lowercase).
+#[inline]
+pub fn starts_with_ci(a: &str, pat_lower: &str, scratch: &mut String) -> bool {
+    if a.is_ascii() && pat_lower.is_ascii() {
+        let ab = a.as_bytes();
+        let pb = pat_lower.as_bytes();
+        return ab.len() >= pb.len() && ab[..pb.len()].eq_ignore_ascii_case(pb);
+    }
+    write_lowercase_into(a, scratch);
+    scratch.starts_with(pat_lower)
+}
+
+/// Allocation-free case-insensitive suffix check (`pat_lower` already lowercase).
+#[inline]
+pub fn ends_with_ci(a: &str, pat_lower: &str, scratch: &mut String) -> bool {
+    if a.is_ascii() && pat_lower.is_ascii() {
+        let ab = a.as_bytes();
+        let pb = pat_lower.as_bytes();
+        return ab.len() >= pb.len()
+            && ab[ab.len() - pb.len()..].eq_ignore_ascii_case(pb);
+    }
+    write_lowercase_into(a, scratch);
+    scratch.ends_with(pat_lower)
+}
+
 /// Allocation-free case-insensitive comparison optimized for ASCII filenames
-/// (single-pass without pre-scanning `is_ascii()`).
+/// (skips identical 8-byte ASCII prefixes in a single word compare).
 #[inline]
 pub fn cmp_str_ci(a: &str, b: &str) -> std::cmp::Ordering {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
     let min_len = ab.len().min(bb.len());
-    for i in 0..min_len {
+    let mut i = 0usize;
+    while i + 8 <= min_len {
+        // SAFETY: `i + 8 <= min_len <= ab.len().min(bb.len())`, unaligned u64 reads stay in bounds.
+        let wa = unsafe { (ab.as_ptr().add(i) as *const u64).read_unaligned() };
+        let wb = unsafe { (bb.as_ptr().add(i) as *const u64).read_unaligned() };
+        if wa != wb || (wa & 0x8080_8080_8080_8080) != 0 {
+            break;
+        }
+        i += 8;
+    }
+    while i < min_len {
         let ba = ab[i];
         let b_byte = bb[i];
         if (ba | b_byte) >= 0x80 {
@@ -224,6 +289,7 @@ pub fn cmp_str_ci(a: &str, b: &str) -> std::cmp::Ordering {
         if la != lb {
             return la.cmp(&lb);
         }
+        i += 1;
     }
     ab.len().cmp(&bb.len())
 }

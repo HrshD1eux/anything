@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,8 +10,13 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use parking_lot::RwLock;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use anything_core::arena::{cmp_str_ci, contains_ci, to_lowercase_fast, write_lowercase_into};
-use anything_core::{CachedExcludeMask, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT};
+use anything_core::arena::{
+    cmp_str_ci, contains_ci, ends_with_ci, eq_str_ci, starts_with_ci, to_lowercase_fast,
+    write_lowercase_into,
+};
+use anything_core::{
+    CachedDirRanks, CachedExcludeMask, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT,
+};
 
 use crate::parser::{
     find_all_match_spans, parse_query_with_options, CmpOp, FilterPred, QueryExpr, SearchModes,
@@ -117,6 +122,9 @@ struct MatchCtx {
     matcher: Matcher,
     utf32_buf: Vec<char>,
     lower_buf: String,
+    path_buf: String,
+    parent_buf: String,
+    cached_parent_key: u64,
     fuzzy_score: u32,
 }
 
@@ -126,8 +134,34 @@ impl MatchCtx {
             matcher: Matcher::new(Config::DEFAULT.match_paths()),
             utf32_buf: Vec::with_capacity(128),
             lower_buf: String::with_capacity(128),
+            path_buf: String::with_capacity(192),
+            parent_buf: String::with_capacity(160),
+            cached_parent_key: u64::MAX,
             fuzzy_score: 0,
         }
+    }
+
+    #[inline]
+    fn populate_full_path(&mut self, index: &SearchIndex, id: u32) {
+        let idx = id as usize;
+        let parent_id = index.parents[idx];
+        if parent_id == NO_PARENT {
+            index.write_full_path_into(id, &mut self.path_buf);
+            return;
+        }
+        let vol_id = index.volume_ids[idx];
+        let key = ((vol_id as u64) << 32) | (parent_id as u64);
+        if self.cached_parent_key != key {
+            index.write_dir_path_into(parent_id, vol_id, &mut self.parent_buf);
+            self.cached_parent_key = key;
+        }
+        self.path_buf.clear();
+        self.path_buf.push_str(&self.parent_buf);
+        let sep = if self.path_buf.starts_with('/') { '/' } else { '\\' };
+        if !self.path_buf.ends_with(sep) {
+            self.path_buf.push(sep);
+        }
+        self.path_buf.push_str(index.name(id));
     }
 }
 
@@ -249,6 +283,70 @@ pub fn execute_query_ids_with_lock_and_content(
         content_index,
         cancel,
     )
+}
+
+/// Runs a query and, for fast non-empty/non-fuzzy/non-content queries with at most
+/// `max_narrow_ids` matches, also returns the full matching ID set for incremental prefix narrowing.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_query_ids_with_lock_and_narrow(
+    lock: &RwLock<SearchIndex>,
+    query: &str,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    fuzzy_mode: bool,
+    modes: SearchModes,
+    excludes: &[String],
+    content_index: Option<&crate::content_index::ScopedContentIndex>,
+    max_narrow_ids: usize,
+    cancel: Option<&AtomicBool>,
+) -> Option<(CachedQueryIds, Option<Vec<u32>>)> {
+    let t0 = Instant::now();
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let expr = parse_query_with_options(query, now_secs, fuzzy_mode, modes);
+    let mut highlight_terms = Vec::new();
+    expr.primary_highlight_terms(&mut highlight_terms);
+
+    if !expr.has_content_pred()
+        && !expr.has_fuzzy_pred()
+        && !matches!(expr, QueryExpr::Pred(FilterPred::MatchAll))
+        && !modes.regex_mode
+        && matches!(
+            sort_field,
+            SortField::Name | SortField::Path | SortField::Size | SortField::Modified
+        )
+        && collect_path_excludes(excludes).is_empty()
+    {
+        let idx = lock.read();
+        return collect_fast_topk_in_memory_impl(
+            &idx,
+            &expr,
+            highlight_terms,
+            excludes,
+            sort_field,
+            sort_dir,
+            MAX_DISPLAY_HITS,
+            max_narrow_ids,
+            t0,
+            cancel,
+        );
+    }
+
+    let cached = execute_query_ids_with_lock_cap_and_content(
+        lock,
+        query,
+        sort_field,
+        sort_dir,
+        fuzzy_mode,
+        modes,
+        excludes,
+        MAX_DISPLAY_HITS,
+        content_index,
+        cancel,
+    )?;
+    Some((cached, None))
 }
 
 /// Same as `execute_query_ids_with_lock`, with a caller-specified sort/result cap
@@ -509,10 +607,7 @@ fn collect_candidate_ids_any_content(
     }
 
     if !path_excludes.is_empty() {
-        ids = ids
-            .into_par_iter()
-            .filter(|&(id, _)| matches_no_path_excludes(index, id, &path_excludes))
-            .collect();
+        ids = filter_path_excludes(index, ids, &path_excludes, |(id, _)| id);
     }
 
     Some(ids)
@@ -530,6 +625,32 @@ pub fn execute_query_ids_narrowed(
     candidate_ids: &[u32],
     cancel: Option<&AtomicBool>,
 ) -> Option<CachedQueryIds> {
+    execute_query_ids_narrowed_with_superset(
+        lock,
+        query,
+        sort_field,
+        sort_dir,
+        modes,
+        candidate_ids,
+        0,
+        cancel,
+    )
+    .map(|(cached, _)| cached)
+}
+
+/// Executes incremental narrowing over `candidate_ids` and optionally returns the narrowed
+/// matching ID list when `total_hits <= max_narrow_ids` for subsequent keystrokes.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_query_ids_narrowed_with_superset(
+    lock: &RwLock<SearchIndex>,
+    query: &str,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    modes: SearchModes,
+    candidate_ids: &[u32],
+    max_narrow_ids: usize,
+    cancel: Option<&AtomicBool>,
+) -> Option<(CachedQueryIds, Option<Vec<u32>>)> {
     let t0 = Instant::now();
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -569,14 +690,22 @@ pub fn execute_query_ids_narrowed(
     }
 
     let total_hits = ids.len();
+    let narrow_ids = if max_narrow_ids > 0 && total_hits > MAX_DISPLAY_HITS && total_hits <= max_narrow_ids {
+        Some(ids.clone())
+    } else {
+        None
+    };
     sort_matches_capped(&idx, &mut ids, sort_field, sort_dir, MAX_DISPLAY_HITS);
-    Some(CachedQueryIds {
-        total_indexed: idx.live_count,
-        total_hits,
-        matched_ids: ids,
-        highlight_terms,
-        elapsed_us: t0.elapsed().as_micros() as u64,
-    })
+    Some((
+        CachedQueryIds {
+            total_indexed: idx.live_count,
+            total_hits,
+            matched_ids: ids,
+            highlight_terms,
+            elapsed_us: t0.elapsed().as_micros() as u64,
+        },
+        narrow_ids,
+    ))
 }
 
 fn execute_query_ids_in_memory_cap(
@@ -632,6 +761,131 @@ fn execute_query_ids_in_memory_cap(
     )
 }
 
+/// Packs `(is_file, first 7 lowercased UTF-8 bytes)` into a strictly order-preserving `u64` key
+/// for `SortField::Name` ascending comparisons without heap lookups in the common non-tying case.
+#[inline]
+fn pack_name_sort_key(index: &SearchIndex, id: u32) -> u64 {
+    let idx = id as usize;
+    let top_bit = if index.flags[idx] & FLAG_DIR != 0 {
+        0u64
+    } else {
+        1u64 << 63
+    };
+    let s = index.name(id);
+    let b = s.as_bytes();
+    let prefix_len = b.len().min(7);
+    let mut packed = 0u64;
+    let mut i = 0;
+    while i < prefix_len {
+        let byte = b[i];
+        if byte >= 0x80 {
+            packed = 0;
+            let mut pos = 0usize;
+            let mut enc = [0u8; 4];
+            'outer: for ch in s.chars() {
+                for lc in ch.to_lowercase() {
+                    for &ub in lc.encode_utf8(&mut enc).as_bytes() {
+                        packed |= (ub as u64) << (48 - pos * 8);
+                        pos += 1;
+                        if pos == 7 {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            return top_bit | packed;
+        }
+        packed |= (byte.to_ascii_lowercase() as u64) << (48 - i * 8);
+        i += 1;
+    }
+    top_bit | packed
+}
+
+fn get_or_build_dir_ranks(index: &SearchIndex) -> Arc<CachedDirRanks> {
+    {
+        let guard = index.dir_rank_cache.lock();
+        if let Some(c) = guard.as_ref() {
+            if c.revision == index.revision && c.len == index.len() {
+                return Arc::clone(c);
+            }
+        }
+    }
+
+    let total = index.len();
+    const DIR_CHUNK: usize = 65_536;
+    let d_chunks = (total + DIR_CHUNK - 1) / DIR_CHUNK;
+    let mut ranked_dirs: Vec<(u32, String)> = (0..d_chunks)
+        .into_par_iter()
+        .flat_map(|ci| {
+            let s = ci * DIR_CHUNK;
+            let e = (s + DIR_CHUNK).min(total);
+            let mut out = Vec::new();
+            let mut path_buf = String::with_capacity(160);
+            for id in s..e {
+                let flags = index.flags[id];
+                if flags & FLAG_DIR != 0 && flags & FLAG_DELETED == 0 {
+                    let uid = id as u32;
+                    index.write_full_path_into(uid, &mut path_buf);
+                    out.push((uid, to_lowercase_fast(&path_buf)));
+                }
+            }
+            out
+        })
+        .collect();
+    ranked_dirs.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    let mut ranks = vec![0u32; total];
+    for (rank, (uid, _)) in ranked_dirs.into_iter().enumerate() {
+        ranks[uid as usize] = (rank + 1) as u32;
+    }
+
+    let built = Arc::new(CachedDirRanks {
+        revision: index.revision,
+        len: total,
+        ranks,
+    });
+    *index.dir_rank_cache.lock() = Some(Arc::clone(&built));
+    built
+}
+
+#[inline]
+fn compare_packed_pairs(
+    index: &SearchIndex,
+    field: SortField,
+    desc: bool,
+    a: &(u64, u32),
+    b: &(u64, u32),
+) -> std::cmp::Ordering {
+    let ord = match field {
+        SortField::Name | SortField::Path => a
+            .0
+            .cmp(&b.0)
+            .then_with(|| cmp_str_ci(index.name(a.1), index.name(b.1))),
+        SortField::Size | SortField::Modified => a.0.cmp(&b.0),
+    };
+    if desc { ord.reverse() } else { ord }
+}
+
+fn finish_topk_pairs(
+    index: &SearchIndex,
+    mut pairs: Vec<(u64, u32)>,
+    field: SortField,
+    dir: SortDir,
+    max_cap: usize,
+) -> Vec<u32> {
+    if max_cap == 0 || pairs.is_empty() {
+        return Vec::new();
+    }
+    let desc = dir == SortDir::Desc;
+    if pairs.len() > max_cap {
+        pairs.select_nth_unstable_by(max_cap, |a, b| {
+            compare_packed_pairs(index, field, desc, a, b)
+        });
+        pairs.truncate(max_cap);
+    }
+    pairs.par_sort_unstable_by(|a, b| compare_packed_pairs(index, field, desc, a, b));
+    pairs.into_iter().map(|(_, id)| id).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_fast_topk_in_memory(
     index: &SearchIndex,
@@ -644,6 +898,34 @@ fn collect_fast_topk_in_memory(
     t0: Instant,
     cancel: Option<&AtomicBool>,
 ) -> Option<CachedQueryIds> {
+    collect_fast_topk_in_memory_impl(
+        index,
+        expr,
+        highlight_terms,
+        excludes,
+        sort_field,
+        sort_dir,
+        max_cap,
+        0,
+        t0,
+        cancel,
+    )
+    .map(|(cached, _)| cached)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_fast_topk_in_memory_impl(
+    index: &SearchIndex,
+    expr: &QueryExpr,
+    highlight_terms: Vec<String>,
+    excludes: &[String],
+    sort_field: SortField,
+    sort_dir: SortDir,
+    max_cap: usize,
+    max_narrow_ids: usize,
+    t0: Instant,
+    cancel: Option<&AtomicBool>,
+) -> Option<(CachedQueryIds, Option<Vec<u32>>)> {
     let mask = get_or_build_exclude_mask(index, excludes);
     let is_match_all = matches!(expr, QueryExpr::Pred(FilterPred::MatchAll));
     let total = index.len();
@@ -651,159 +933,189 @@ fn collect_fast_topk_in_memory(
     let chunk_count = (total + CHUNK_SIZE - 1) / CHUNK_SIZE;
     let desc = sort_dir == SortDir::Desc;
 
-    let cmp_name = |&a: &u32, &b: &u32| {
-        let ord = index
-            .is_dir(b)
-            .cmp(&index.is_dir(a))
-            .then_with(|| cmp_str_ci(index.name(a), index.name(b)));
-        if desc { ord.reverse() } else { ord }
-    };
-    let cmp_size = |&a: &u32, &b: &u32| {
-        let ord = index.entry_size(a).cmp(&index.entry_size(b));
-        if desc { ord.reverse() } else { ord }
-    };
-    let cmp_mod = |&a: &u32, &b: &u32| {
-        let ord = index.modified_unix(a).cmp(&index.modified_unix(b));
-        if desc { ord.reverse() } else { ord }
+    let dir_ranks = if sort_field == SortField::Path {
+        Some(get_or_build_dir_ranks(index))
+    } else {
+        None
     };
 
-    // For SortField::Path, rank all live directory slots once in parallel into a flat O(1) table
-    // so parallel fold+reduce workers compare parent ranks without hashing or building full paths per item.
-    let dir_ranks: Vec<u32> = if sort_field == SortField::Path {
-        const DIR_CHUNK: usize = 65_536;
-        let d_chunks = (total + DIR_CHUNK - 1) / DIR_CHUNK;
-        let mut ranked_dirs: Vec<(u32, String)> = (0..d_chunks)
-            .into_par_iter()
-            .flat_map(|ci| {
-                let s = ci * DIR_CHUNK;
-                let e = (s + DIR_CHUNK).min(total);
-                let mut out = Vec::new();
-                for id in s..e {
-                    let flags = index.flags[id];
-                    if flags & FLAG_DIR != 0 && flags & FLAG_DELETED == 0 {
+    #[inline]
+    fn key_for(
+        index: &SearchIndex,
+        sort_field: SortField,
+        dir_ranks: Option<&[u32]>,
+        uid: u32,
+    ) -> u64 {
+        match sort_field {
+            SortField::Name => pack_name_sort_key(index, uid),
+            SortField::Size => index.entry_size(uid),
+            SortField::Modified => index.modified[uid as usize] as u64,
+            SortField::Path => {
+                let pa = index.parents[uid as usize];
+                if pa == NO_PARENT {
+                    0
+                } else {
+                    dir_ranks
+                        .and_then(|r| r.get(pa as usize).copied())
+                        .unwrap_or(0) as u64
+                }
+            }
+        }
+    }
+
+    let collect_narrow = max_narrow_ids > 0 && !is_match_all;
+    let narrow_total = AtomicUsize::new(0);
+    let dir_ranks_slice = dir_ranks.as_ref().map(|r| r.ranks.as_slice());
+
+    struct WorkerAcc {
+        hits: usize,
+        top: Vec<(u64, u32)>,
+        cutoff_active: bool,
+        cutoff_key: u64,
+        narrow: Vec<u32>,
+        mctx: MatchCtx,
+    }
+
+    let trim_threshold = max_cap.saturating_mul(2).max(2);
+    let cmp_pair = |a: &(u64, u32), b: &(u64, u32)| {
+        compare_packed_pairs(index, sort_field, desc, a, b)
+    };
+
+    let mut acc_chunks: Vec<(usize, Vec<(u64, u32)>, Vec<u32>)> = (0..chunk_count)
+        .into_par_iter()
+        .fold(
+            || WorkerAcc {
+                hits: 0,
+                top: Vec::with_capacity(if max_cap > 0 { trim_threshold.min(131_072) } else { 0 }),
+                cutoff_active: false,
+                cutoff_key: if desc { 0 } else { u64::MAX },
+                narrow: Vec::new(),
+                mctx: MatchCtx::new(),
+            },
+            |mut acc, chunk_idx| {
+                if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                    return acc;
+                }
+                let start = chunk_idx * CHUNK_SIZE;
+                let end = (start + CHUNK_SIZE).min(total);
+                let mut track_narrow = collect_narrow
+                    && narrow_total.load(Ordering::Relaxed) <= max_narrow_ids;
+                let mut chunk_narrow_hits = 0usize;
+
+                let push_hit = |acc: &mut WorkerAcc,
+                                track_narrow: &mut bool,
+                                chunk_narrow_hits: &mut usize,
+                                uid: u32| {
+                    acc.hits += 1;
+                    if *track_narrow {
+                        acc.narrow.push(uid);
+                        *chunk_narrow_hits += 1;
+                    }
+                    if max_cap == 0 {
+                        return;
+                    }
+                    let k = key_for(index, sort_field, dir_ranks_slice, uid);
+                    if acc.cutoff_active {
+                        if (!desc && k > acc.cutoff_key) || (desc && k < acc.cutoff_key) {
+                            return;
+                        }
+                    }
+                    acc.top.push((k, uid));
+                    if acc.top.len() >= trim_threshold {
+                        acc.top.select_nth_unstable_by(max_cap - 1, cmp_pair);
+                        acc.cutoff_key = acc.top[max_cap - 1].0;
+                        acc.cutoff_active = true;
+                        acc.top.truncate(max_cap);
+                    }
+                };
+
+                if is_match_all {
+                    for id in start..end {
                         let uid = id as u32;
-                        let path_str = to_lowercase_fast(&index.full_path(uid).to_string_lossy());
-                        out.push((uid, path_str));
+                        if index.parents[id] != NO_PARENT && !mask.is_hidden(uid) {
+                            push_hit(&mut acc, &mut track_narrow, &mut chunk_narrow_hits, uid);
+                        }
+                    }
+                } else {
+                    for id in start..end {
+                        let flags = index.flags[id];
+                        if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
+                            continue;
+                        }
+                        let uid = id as u32;
+                        acc.mctx.fuzzy_score = 0;
+                        if eval_expr(index, uid, expr, &mut acc.mctx, ContentPolicy::InlineDisk)
+                            && !mask.is_hidden(uid)
+                        {
+                            push_hit(&mut acc, &mut track_narrow, &mut chunk_narrow_hits, uid);
+                        }
                     }
                 }
-                out
-            })
-            .collect();
-        ranked_dirs.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
-        let mut ranks = vec![0u32; total];
-        for (rank, (uid, _)) in ranked_dirs.into_iter().enumerate() {
-            ranks[uid as usize] = (rank + 1) as u32;
-        }
-        ranks
+
+                if track_narrow && chunk_narrow_hits > 0 {
+                    if narrow_total.fetch_add(chunk_narrow_hits, Ordering::Relaxed)
+                        + chunk_narrow_hits
+                        > max_narrow_ids
+                    {
+                        acc.narrow = Vec::new();
+                    }
+                }
+                acc
+            },
+        )
+        .map(|mut acc| {
+            if max_cap > 0 && acc.top.len() > max_cap {
+                acc.top.select_nth_unstable_by(max_cap, cmp_pair);
+                acc.top.truncate(max_cap);
+            }
+            (acc.hits, acc.top, acc.narrow)
+        })
+        .collect();
+
+    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+        return None;
+    }
+
+    let mut total_hits = 0usize;
+    let mut top_pairs: Vec<(u64, u32)> = Vec::new();
+    let keep_narrow =
+        collect_narrow && narrow_total.load(Ordering::Relaxed) <= max_narrow_ids;
+    let mut all_narrow: Vec<u32> = if keep_narrow {
+        Vec::with_capacity(narrow_total.load(Ordering::Relaxed))
     } else {
         Vec::new()
     };
-    let cmp_path = |&a: &u32, &b: &u32| {
-        let pa = index.parents[a as usize];
-        let pb = index.parents[b as usize];
-        let ra = if pa == NO_PARENT {
-            0
-        } else {
-            dir_ranks.get(pa as usize).copied().unwrap_or(0)
-        };
-        let rb = if pb == NO_PARENT {
-            0
-        } else {
-            dir_ranks.get(pb as usize).copied().unwrap_or(0)
-        };
-        let ord = ra
-            .cmp(&rb)
-            .then_with(|| cmp_str_ci(index.name(a), index.name(b)));
-        if desc { ord.reverse() } else { ord }
-    };
 
-    let fold_reduce = |cmp: &(dyn Fn(&u32, &u32) -> std::cmp::Ordering + Sync)| -> Option<(usize, Vec<u32>)> {
-        let trim_threshold = max_cap.saturating_mul(2).max(1);
-        let (total_hits, mut top_ids) = (0..chunk_count)
-            .into_par_iter()
-            .fold(
-                || (0usize, Vec::<u32>::new(), MatchCtx::new()),
-                |(mut hits, mut ids, mut mctx), chunk_idx| {
-                    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-                        return (hits, ids, mctx);
-                    }
-                    let start = chunk_idx * CHUNK_SIZE;
-                    let end = (start + CHUNK_SIZE).min(total);
-                    if is_match_all {
-                        for id in start..end {
-                            let uid = id as u32;
-                            if index.parents[id] != NO_PARENT && !mask.is_hidden(uid) {
-                                hits += 1;
-                                ids.push(uid);
-                            }
-                        }
-                    } else {
-                        for id in start..end {
-                            let flags = index.flags[id];
-                            if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
-                                continue;
-                            }
-                            let uid = id as u32;
-                            mctx.fuzzy_score = 0;
-                            if eval_expr(index, uid, expr, &mut mctx, ContentPolicy::InlineDisk)
-                                && !mask.is_hidden(uid)
-                            {
-                                hits += 1;
-                                ids.push(uid);
-                            }
-                        }
-                    }
-                    if ids.len() >= trim_threshold && max_cap > 0 {
-                        ids.select_nth_unstable_by(max_cap, cmp);
-                        ids.truncate(max_cap);
-                    }
-                    (hits, ids, mctx)
-                },
-            )
-            .map(|(hits, mut ids, _)| {
-                if ids.len() > max_cap {
-                    ids.select_nth_unstable_by(max_cap, cmp);
-                    ids.truncate(max_cap);
-                }
-                (hits, ids)
-            })
-            .reduce(
-                || (0usize, Vec::new()),
-                |(ha, mut ia), (hb, ib)| {
-                    ia.extend(ib);
-                    if ia.len() > max_cap {
-                        ia.select_nth_unstable_by(max_cap, cmp);
-                        ia.truncate(max_cap);
-                    }
-                    (ha + hb, ia)
-                },
-            );
-
-        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-            return None;
+    for (h, tp, nw) in acc_chunks.drain(..) {
+        total_hits += h;
+        top_pairs.extend(tp);
+        if max_cap > 0 && top_pairs.len() >= trim_threshold {
+            top_pairs.select_nth_unstable_by(max_cap, cmp_pair);
+            top_pairs.truncate(max_cap);
         }
-        if top_ids.len() > max_cap {
-            top_ids.select_nth_unstable_by(max_cap, cmp);
-            top_ids.truncate(max_cap);
+        if keep_narrow {
+            all_narrow.extend(nw);
         }
-        top_ids.par_sort_unstable_by(cmp);
-        Some((total_hits, top_ids))
+    }
+
+    let matched_ids = finish_topk_pairs(index, top_pairs, sort_field, sort_dir, max_cap);
+    let narrow_ids = if keep_narrow && total_hits > matched_ids.len() && all_narrow.len() == total_hits
+    {
+        Some(all_narrow)
+    } else {
+        None
     };
 
-    let (total_hits, matched_ids) = match sort_field {
-        SortField::Name => fold_reduce(&cmp_name)?,
-        SortField::Path => fold_reduce(&cmp_path)?,
-        SortField::Size => fold_reduce(&cmp_size)?,
-        SortField::Modified => fold_reduce(&cmp_mod)?,
-    };
-
-    Some(CachedQueryIds {
-        total_indexed: index.live_count,
-        total_hits,
-        matched_ids,
-        highlight_terms,
-        elapsed_us: t0.elapsed().as_micros() as u64,
-    })
+    Some((
+        CachedQueryIds {
+            total_indexed: index.live_count,
+            total_hits,
+            matched_ids,
+            highlight_terms,
+            elapsed_us: t0.elapsed().as_micros() as u64,
+        },
+        narrow_ids,
+    ))
 }
 
 fn collect_scored_ids_in_memory(
@@ -860,10 +1172,7 @@ fn collect_scored_ids_in_memory(
     }
 
     if !path_excludes.is_empty() {
-        scored_ids = scored_ids
-            .into_par_iter()
-            .filter(|&(id, _)| matches_no_path_excludes(index, id, &path_excludes))
-            .collect();
+        scored_ids = filter_path_excludes(index, scored_ids, &path_excludes, |(id, _)| id);
     }
 
     if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
@@ -960,12 +1269,12 @@ impl CompiledNameExclude {
     }
 
     #[inline]
-    fn matches(&self, lower_name: &str) -> bool {
+    fn matches_raw(&self, name: &str, scratch: &mut String) -> bool {
         match self {
-            Self::Exact(p) => lower_name == p,
-            Self::Prefix(p) => lower_name.starts_with(p),
-            Self::Suffix(p) => lower_name.ends_with(p),
-            Self::Contains(p) => lower_name.contains(p),
+            Self::Exact(p) => eq_str_ci(name, p, scratch),
+            Self::Prefix(p) => starts_with_ci(name, p, scratch),
+            Self::Suffix(p) => ends_with_ci(name, p, scratch),
+            Self::Contains(p) => contains_ci(name, p, scratch),
         }
     }
 }
@@ -993,78 +1302,84 @@ fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<Ca
     const CHUNK_ENTRIES: usize = 16_384; // Exact multiple of 64 bits (256 u64 words).
     let chunk_count = (total + CHUNK_ENTRIES - 1) / CHUNK_ENTRIES;
 
-    // Pass 1 (parallel): mark self-deleted slots and self name_exclude matches.
-    let self_chunks: Vec<Vec<u64>> = (0..chunk_count)
+    // Pass 1 (parallel): mark self-deleted slots and self name_exclude matches using zero-alloc
+    // ASCII checks, and gather directories that have children for downward subtree propagation.
+    let self_chunks: Vec<(Vec<u64>, Vec<u32>)> = (0..chunk_count)
         .into_par_iter()
         .map(|chunk_idx| {
             let start = chunk_idx * CHUNK_ENTRIES;
             let end = (start + CHUNK_ENTRIES).min(total);
             let word_cnt = (end - start + 63) / 64;
             let mut words = vec![0u64; word_cnt];
+            let mut bad_roots = Vec::new();
             let mut lower_buf = String::with_capacity(64);
             for id in start..end {
-                let is_del = index.flags[id] & FLAG_DELETED != 0;
+                let flags = index.flags[id];
+                let is_del = flags & FLAG_DELETED != 0;
                 let mut hit = is_del;
                 if !hit && !name_excludes.is_empty() {
-                    write_lowercase_into(index.name(id as u32), &mut lower_buf);
-                    hit = name_excludes.iter().any(|pat| pat.matches(&lower_buf));
+                    let name = index.name(id as u32);
+                    hit = name_excludes
+                        .iter()
+                        .any(|pat| pat.matches_raw(name, &mut lower_buf));
                 }
                 if hit {
                     let rel = id - start;
                     words[rel >> 6] |= 1u64 << (rel & 63);
+                    if (is_del || (flags & FLAG_DIR != 0)) && index.first_child[id] != NO_PARENT {
+                        bad_roots.push(id as u32);
+                    }
                 }
             }
-            words
+            (words, bad_roots)
         })
         .collect();
 
-    let mut self_bad = Vec::with_capacity(total_words);
-    for w in self_chunks {
-        self_bad.extend(w);
+    let mut hidden_bits = Vec::with_capacity(total_words);
+    let mut bad_roots = Vec::new();
+    for (w, br) in self_chunks {
+        hidden_bits.extend(w);
+        bad_roots.extend(br);
     }
 
-    // Pass 2 (memoized linear propagation): mark orphaned deleted chains & descendants of excluded dirs.
-    let mut hidden_bits = self_bad.clone();
-    let mut state = vec![0u8; total]; // 0 = unknown, 1 = clean ancestor chain, 2 = hidden ancestor chain
-    let mut trail: Vec<usize> = Vec::with_capacity(64);
-
-    for id in 0..total {
-        if state[id] != 0 {
-            continue;
-        }
-        let flags0 = index.flags[id];
-        let self0 = ((self_bad[id >> 6] >> (id & 63)) & 1) != 0;
-        if flags0 & FLAG_DELETED != 0 || self0 {
-            state[id] = 2;
-            continue;
-        }
-        trail.clear();
-        let mut cur = id;
-        let result = loop {
-            let is_del = index.flags[cur] & FLAG_DELETED != 0;
-            let is_dir = index.flags[cur] & FLAG_DIR != 0;
-            let self_hit = ((self_bad[cur >> 6] >> (cur & 63)) & 1) != 0;
-            if is_del || (is_dir && self_hit) {
-                break 2u8;
+    // Pass 2 (downward subtree propagation): only walk descendants of excluded/deleted dirs
+    // instead of scanning all entries and allocating a full `state` vector.
+    if !bad_roots.is_empty() {
+        let mut stack: Vec<u32> = Vec::with_capacity(1024);
+        for root in bad_roots {
+            let mut child = index.first_child[root as usize];
+            while child != NO_PARENT {
+                let cidx = child as usize;
+                if cidx >= total {
+                    break;
+                }
+                let word = cidx >> 6;
+                let bit = 1u64 << (cidx & 63);
+                if (hidden_bits[word] & bit) == 0 {
+                    hidden_bits[word] |= bit;
+                    if index.first_child[cidx] != NO_PARENT {
+                        stack.push(child);
+                    }
+                }
+                child = index.next_sibling[cidx];
             }
-            if state[cur] != 0 {
-                break state[cur];
-            }
-            trail.push(cur);
-            if trail.len() >= 256 {
-                break 1u8;
-            }
-            let p = index.parents[cur];
-            if p == NO_PARENT || (p as usize) >= total {
-                break 1u8;
-            }
-            cur = p as usize;
-        };
-
-        for &node in &trail {
-            state[node] = result;
-            if result == 2 {
-                hidden_bits[node >> 6] |= 1u64 << (node & 63);
+            while let Some(dir) = stack.pop() {
+                let mut ch = index.first_child[dir as usize];
+                while ch != NO_PARENT {
+                    let cidx = ch as usize;
+                    if cidx >= total {
+                        break;
+                    }
+                    let word = cidx >> 6;
+                    let bit = 1u64 << (cidx & 63);
+                    if (hidden_bits[word] & bit) == 0 {
+                        hidden_bits[word] |= bit;
+                        if index.first_child[cidx] != NO_PARENT {
+                            stack.push(ch);
+                        }
+                    }
+                    ch = index.next_sibling[cidx];
+                }
             }
         }
     }
@@ -1080,9 +1395,45 @@ fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<Ca
 }
 
 #[inline]
-fn matches_no_path_excludes(index: &SearchIndex, id: u32, path_excludes: &[String]) -> bool {
-    let full = to_lowercase_fast(&index.full_path(id).to_string_lossy());
-    !path_excludes.iter().any(|p| full.contains(p.as_str()))
+fn matches_no_path_excludes(
+    index: &SearchIndex,
+    id: u32,
+    path_excludes: &[String],
+    path_buf: &mut String,
+    lower_buf: &mut String,
+) -> bool {
+    index.write_full_path_into(id, path_buf);
+    !path_excludes
+        .iter()
+        .any(|p| contains_ci(path_buf, p, lower_buf))
+}
+
+fn filter_path_excludes<T: Copy + Send + Sync>(
+    index: &SearchIndex,
+    items: Vec<T>,
+    path_excludes: &[String],
+    get_id: impl Fn(T) -> u32 + Sync,
+) -> Vec<T> {
+    items
+        .par_chunks(4096)
+        .flat_map(|chunk| {
+            let mut path_buf = String::with_capacity(192);
+            let mut lower_buf = String::with_capacity(192);
+            chunk
+                .iter()
+                .copied()
+                .filter(|&item| {
+                    matches_no_path_excludes(
+                        index,
+                        get_id(item),
+                        path_excludes,
+                        &mut path_buf,
+                        &mut lower_buf,
+                    )
+                })
+                .collect::<Vec<T>>()
+        })
+        .collect()
 }
 
 pub fn materialize_rows(
@@ -1205,10 +1556,9 @@ fn eval_pred(
             whole_word,
         } => {
             if *match_path {
-                let full = index.full_path(id);
-                let full_s = full.to_string_lossy();
+                mctx.populate_full_path(index, id);
                 if !*match_case && !*whole_word {
-                    return contains_ci(&full_s, lower, &mut mctx.lower_buf);
+                    return contains_ci(&mctx.path_buf, lower, &mut mctx.lower_buf);
                 }
                 let needle = if *match_case {
                     raw.as_bytes()
@@ -1216,9 +1566,9 @@ fn eval_pred(
                     lower.as_bytes()
                 };
                 let hay = if *match_case {
-                    full_s.as_bytes()
+                    mctx.path_buf.as_bytes()
                 } else {
-                    write_lowercase_into(&full_s, &mut mctx.lower_buf);
+                    write_lowercase_into(&mctx.path_buf, &mut mctx.lower_buf);
                     mctx.lower_buf.as_bytes()
                 };
                 if *whole_word {
@@ -1261,8 +1611,8 @@ fn eval_pred(
         }
         FilterPred::Wildcard { regex, match_path } | FilterPred::Regex { regex, match_path } => {
             if *match_path {
-                let full = index.full_path(id);
-                regex.is_match(&full.to_string_lossy())
+                mctx.populate_full_path(index, id);
+                regex.is_match(&mctx.path_buf)
             } else {
                 regex.is_match(index.name(id))
             }
@@ -1272,12 +1622,11 @@ fn eval_pred(
             lower,
             match_case,
         } => {
-            let full = index.full_path(id);
-            let full_s = full.to_string_lossy();
+            mctx.populate_full_path(index, id);
             if *match_case {
-                full_s.contains(raw.as_str())
+                mctx.path_buf.contains(raw.as_str())
             } else {
-                contains_ci(&full_s, lower, &mut mctx.lower_buf)
+                contains_ci(&mctx.path_buf, lower, &mut mctx.lower_buf)
             }
         }
         FilterPred::Empty => {
@@ -1487,9 +1836,7 @@ pub fn collect_matching_file_ids(
     let filtered: Vec<u32> = if path_excludes.is_empty() {
         ids
     } else {
-        ids.into_par_iter()
-            .filter(|&id| matches_no_path_excludes(index, id, &path_excludes))
-            .collect()
+        filter_path_excludes(index, ids, &path_excludes, |id| id)
     };
 
     Some(filtered)
@@ -1717,88 +2064,92 @@ fn sort_matches_capped(
     dir: SortDir,
     cap: usize,
 ) {
-    if ids.len() <= 1 {
+    if ids.len() <= 1 || cap == 0 {
+        if cap == 0 {
+            ids.clear();
+        }
         return;
     }
-    let desc = dir == SortDir::Desc;
-    match field {
-        SortField::Name => {
-            let cmp = |&a: &u32, &b: &u32| {
-                let da = index.is_dir(a);
-                let db = index.is_dir(b);
-                let ord = db
-                    .cmp(&da)
-                    .then_with(|| cmp_str_ci(index.name(a), index.name(b)));
-                if desc { ord.reverse() } else { ord }
-            };
-            if ids.len() > cap {
-                ids.select_nth_unstable_by(cap, cmp);
-                ids.truncate(cap);
-            }
-            ids.par_sort_unstable_by(cmp);
-        }
-        SortField::Size => {
-            let cmp = |&a: &u32, &b: &u32| {
-                let ord = index.entry_size(a).cmp(&index.entry_size(b));
-                if desc { ord.reverse() } else { ord }
-            };
-            if ids.len() > cap {
-                ids.select_nth_unstable_by(cap, cmp);
-                ids.truncate(cap);
-            }
-            ids.par_sort_unstable_by(cmp);
-        }
-        SortField::Modified => {
-            let cmp = |&a: &u32, &b: &u32| {
-                let ord = index.modified_unix(a).cmp(&index.modified_unix(b));
-                if desc { ord.reverse() } else { ord }
-            };
-            if ids.len() > cap {
-                ids.select_nth_unstable_by(cap, cmp);
-                ids.truncate(cap);
-            }
-            ids.par_sort_unstable_by(cmp);
-        }
+    let pairs: Vec<(u64, u32)> = match field {
+        SortField::Name => ids
+            .par_iter()
+            .map(|&id| (pack_name_sort_key(index, id), id))
+            .collect(),
+        SortField::Size => ids
+            .par_iter()
+            .map(|&id| (index.entry_size(id), id))
+            .collect(),
+        SortField::Modified => ids
+            .par_iter()
+            .map(|&id| (index.modified[id as usize] as u64, id))
+            .collect(),
         SortField::Path => {
-            let mut unique_parents: Vec<u32> =
-                ids.iter().map(|&id| index.parents[id as usize]).collect();
-            unique_parents.par_sort_unstable();
-            unique_parents.dedup();
-
-            let mut ranked_dirs: Vec<(u32, String)> = unique_parents
-                .into_par_iter()
-                .map(|pid| {
-                    let path_str = if pid == NO_PARENT {
-                        String::new()
-                    } else {
-                        to_lowercase_fast(&index.full_path(pid).to_string_lossy())
-                    };
-                    (pid, path_str)
-                })
-                .collect();
-            ranked_dirs.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
-
-            let mut rank_map: FxHashMap<u32, u32> =
-                FxHashMap::with_capacity_and_hasher(ranked_dirs.len(), Default::default());
-            for (rank, (pid, _)) in ranked_dirs.into_iter().enumerate() {
-                rank_map.insert(pid, rank as u32);
-            }
-
-            let cmp = |&a: &u32, &b: &u32| {
-                let ra = rank_map.get(&index.parents[a as usize]).copied().unwrap_or(0);
-                let rb = rank_map.get(&index.parents[b as usize]).copied().unwrap_or(0);
-                let ord = ra
-                    .cmp(&rb)
-                    .then_with(|| cmp_str_ci(index.name(a), index.name(b)));
-                if desc { ord.reverse() } else { ord }
+            let cached_ranks = {
+                let guard = index.dir_rank_cache.lock();
+                guard
+                    .as_ref()
+                    .filter(|c| c.revision == index.revision && c.len == index.len())
+                    .cloned()
             };
-            if ids.len() > cap {
-                ids.select_nth_unstable_by(cap, cmp);
-                ids.truncate(cap);
+            if let Some(ranks) = cached_ranks {
+                ids.par_iter()
+                    .map(|&id| {
+                        let pa = index.parents[id as usize];
+                        let r = if pa == NO_PARENT {
+                            0
+                        } else {
+                            ranks.ranks.get(pa as usize).copied().unwrap_or(0)
+                        };
+                        (r as u64, id)
+                    })
+                    .collect()
+            } else if ids.len() <= 25_000 {
+                let mut unique_parents: Vec<u32> =
+                    ids.iter().map(|&id| index.parents[id as usize]).collect();
+                unique_parents.par_sort_unstable();
+                unique_parents.dedup();
+
+                let mut ranked_dirs: Vec<(u32, String)> = unique_parents
+                    .into_par_iter()
+                    .map(|pid| {
+                        let mut pbuf = String::with_capacity(128);
+                        if pid != NO_PARENT {
+                            index.write_full_path_into(pid, &mut pbuf);
+                        }
+                        (pid, to_lowercase_fast(&pbuf))
+                    })
+                    .collect();
+                ranked_dirs.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
+
+                let mut rank_map: FxHashMap<u32, u32> =
+                    FxHashMap::with_capacity_and_hasher(ranked_dirs.len(), Default::default());
+                for (rank, (pid, _)) in ranked_dirs.into_iter().enumerate() {
+                    rank_map.insert(pid, rank as u32);
+                }
+
+                ids.par_iter()
+                    .map(|&id| {
+                        let r = rank_map.get(&index.parents[id as usize]).copied().unwrap_or(0);
+                        (r as u64, id)
+                    })
+                    .collect()
+            } else {
+                let ranks = get_or_build_dir_ranks(index);
+                ids.par_iter()
+                    .map(|&id| {
+                        let pa = index.parents[id as usize];
+                        let r = if pa == NO_PARENT {
+                            0
+                        } else {
+                            ranks.ranks.get(pa as usize).copied().unwrap_or(0)
+                        };
+                        (r as u64, id)
+                    })
+                    .collect()
             }
-            ids.par_sort_unstable_by(cmp);
         }
-    }
+    };
+    *ids = finish_topk_pairs(index, pairs, field, dir, cap);
 }
 
 #[cfg(test)]
@@ -2350,5 +2701,63 @@ mod tests {
             assert_eq!(capped.matched_ids.len(), 4);
             assert_eq!(capped.matched_ids, uncapped.matched_ids[..4]);
         }
+    }
+
+    #[test]
+    fn packed_name_keys_and_subtree_excludes_match_exact_semantics() {
+        let mut idx = build_sample_index();
+        let root_id = 0u32;
+        let nm = idx.insert_entry(0, Some(800), root_id, "node_modules", 0, 1000, FLAG_DIR);
+        let sub = idx.insert_entry(0, Some(801), nm, "pkg", 0, 1000, FLAG_DIR);
+        let nested_git = idx.insert_entry(0, Some(802), sub, ".git", 0, 1000, FLAG_DIR);
+        idx.insert_entry(0, Some(803), nested_git, "HEAD", 16, 1000, 0);
+        idx.insert_entry(0, Some(804), root_id, "prefix_long_a.rs", 10, 1000, 0);
+        idx.insert_entry(0, Some(805), root_id, "prefix_long_B.rs", 10, 1000, 0);
+        idx.insert_entry(0, Some(806), root_id, "Kelvin_test.txt", 10, 1000, 0);
+        idx.insert_entry(0, Some(807), root_id, "zebra.tmp", 10, 1000, 0);
+
+        let excludes = vec!["node_modules".into(), ".git".into(), "*.tmp".into()];
+        let expr = parse_query_with_options("", 0, false, SearchModes::default());
+        for dir in [SortDir::Asc, SortDir::Desc] {
+            let uncapped = execute_query_ids_in_memory_cap(
+                &idx,
+                &expr,
+                Vec::new(),
+                &excludes,
+                SortField::Name,
+                dir,
+                usize::MAX,
+                Instant::now(),
+                None,
+            )
+            .unwrap();
+            let capped = execute_query_ids_in_memory_cap(
+                &idx,
+                &expr,
+                Vec::new(),
+                &excludes,
+                SortField::Name,
+                dir,
+                4,
+                Instant::now(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(capped.total_hits, uncapped.total_hits);
+            assert_eq!(capped.matched_ids, uncapped.matched_ids[..4]);
+            for id in &uncapped.matched_ids {
+                let p = idx.full_path(*id).to_string_lossy().to_string();
+                assert!(!p.contains("node_modules") && !p.ends_with(".tmp"));
+            }
+        }
+
+        let path_out = execute_query(
+            &idx,
+            "path:src\\main",
+            &QueryOptions::default(),
+            None,
+        );
+        assert_eq!(path_out.total_hits, 1);
+        assert_eq!(path_out.rows[0].name, "main.rs");
     }
 }

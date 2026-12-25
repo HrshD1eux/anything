@@ -5,9 +5,9 @@ pub mod time;
 
 pub use arena::{NameSpan, StringArena};
 pub use index::{
-    CachedExcludeMask, EntryFlags, FolderDeltaBatch, FolderDeltaLog, FrnTable, SearchIndex,
-    VolumeInfo, FLAG_DELETED, FLAG_DIR, FLAG_DISK_OVERRIDE, FLAG_HIDDEN, FLAG_LARGE_SIZE,
-    FLAG_SYSTEM, NO_PARENT,
+    CachedDirRanks, CachedExcludeMask, EntryFlags, FolderDeltaBatch, FolderDeltaLog, FrnTable,
+    SearchIndex, VolumeInfo, FLAG_DELETED, FLAG_DIR, FLAG_DISK_OVERRIDE, FLAG_HIDDEN,
+    FLAG_LARGE_SIZE, FLAG_SYSTEM, NO_PARENT,
 };
 pub use snapshot::{load_snapshot, save_snapshot};
 pub use time::{

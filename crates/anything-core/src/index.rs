@@ -144,6 +144,22 @@ impl FrnTable {
             + self.pages.iter().map(|p| p.capacity() * 4).sum::<usize>()
             + self.overflow.capacity() * 16
     }
+
+    pub fn shift_entry_ids(&mut self, delta: u32) {
+        if delta == 0 {
+            return;
+        }
+        for page in &mut self.pages {
+            for slot in page.iter_mut() {
+                if *slot != Self::EMPTY {
+                    *slot += delta;
+                }
+            }
+        }
+        for eid in self.overflow.values_mut() {
+            *eid += delta;
+        }
+    }
 }
 
 pub type EntryFlags = u8;
@@ -276,6 +292,15 @@ pub struct SearchIndex {
     pub delta_log: Mutex<FolderDeltaLog>,
     /// Cached bitset marking hidden entries (deleted/orphaned or matching active excludes).
     pub exclude_cache: Mutex<Option<std::sync::Arc<CachedExcludeMask>>>,
+    /// Cached per-directory sort ranks for `SortField::Path` keyed by `revision`.
+    pub dir_rank_cache: Mutex<Option<std::sync::Arc<CachedDirRanks>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedDirRanks {
+    pub revision: u64,
+    pub len: usize,
+    pub ranks: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +350,7 @@ impl SearchIndex {
                 batch: FolderDeltaBatch::default(),
             }),
             exclude_cache: Mutex::new(None),
+            dir_rank_cache: Mutex::new(None),
         }
     }
 
@@ -396,6 +422,147 @@ impl SearchIndex {
         for m in &mut self.extra_hardlinks {
             m.shrink_to_fit();
         }
+    }
+
+    /// Pre-reserves SoA column capacity before scanning a known record count.
+    pub fn reserve_additional(&mut self, extra_entries: usize) {
+        self.names.reserve_bytes(extra_entries.saturating_mul(22));
+        self.name_offsets.reserve(extra_entries);
+        self.name_lens.reserve(extra_entries);
+        self.parents.reserve(extra_entries);
+        self.first_child.reserve(extra_entries);
+        self.next_sibling.reserve(extra_entries);
+        self.sizes_lo.reserve(extra_entries);
+        self.modified.reserve(extra_entries);
+        self.flags.reserve(extra_entries);
+        self.volume_ids.reserve(extra_entries);
+        self.ext_hashes.reserve(extra_entries);
+    }
+
+    /// Merges multiple single-volume `SearchIndex` instances (built concurrently per drive)
+    /// into one `SearchIndex` preserving the original volume order while reusing the
+    /// largest volume's buffers in-place without copying it.
+    pub fn merge_volume_indexes(mut parts: Vec<SearchIndex>) -> SearchIndex {
+        if parts.is_empty() {
+            return SearchIndex::with_capacity(0);
+        }
+        if parts.len() == 1 {
+            return parts.pop().unwrap();
+        }
+
+        let max_pos = parts
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, idx)| idx.len())
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        let total_entries: usize = parts.iter().map(|p| p.len()).sum();
+        let total_name_bytes: usize = parts.iter().map(|p| p.names.byte_len()).sum();
+        let n_vols = parts.len();
+
+        let mut base = std::mem::replace(&mut parts[max_pos], SearchIndex::with_capacity(0));
+        let base_vol_id = max_pos as u16;
+        base.volume_ids.fill(base_vol_id);
+
+        let extra_entries = total_entries.saturating_sub(base.len());
+        let extra_name_bytes = total_name_bytes.saturating_sub(base.names.byte_len());
+        base.names.reserve_bytes(extra_name_bytes);
+        base.name_offsets.reserve(extra_entries);
+        base.name_lens.reserve(extra_entries);
+        base.parents.reserve(extra_entries);
+        base.first_child.reserve(extra_entries);
+        base.next_sibling.reserve(extra_entries);
+        base.sizes_lo.reserve(extra_entries);
+        base.modified.reserve(extra_entries);
+        base.flags.reserve(extra_entries);
+        base.volume_ids.reserve(extra_entries);
+        base.ext_hashes.reserve(extra_entries);
+
+        let mut merged_vols = Vec::with_capacity(n_vols);
+        let mut merged_frns = Vec::with_capacity(n_vols);
+        let mut merged_extras = Vec::with_capacity(n_vols);
+
+        let mut base_vol_info = base.volumes.pop();
+        let mut base_frn_map = base.frn_maps.pop();
+        let mut base_extra_map = base.extra_hardlinks.pop();
+
+        for (slot, part_opt) in parts.into_iter().enumerate() {
+            let slot_vid = slot as u16;
+            if slot == max_pos {
+                if let Some(mut vi) = base_vol_info.take() {
+                    vi.id = slot_vid;
+                    merged_vols.push(vi);
+                }
+                merged_frns.push(base_frn_map.take().unwrap_or_default());
+                merged_extras.push(base_extra_map.take().unwrap_or_default());
+                continue;
+            }
+            let mut part = part_opt;
+            let id_base = base.len() as u32;
+            let name_base = base.names.byte_len() as u32;
+
+            base.names.extend_from_arena(&part.names);
+            base.name_offsets
+                .extend(part.name_offsets.iter().map(|&o| o + name_base));
+            base.name_lens.extend_from_slice(&part.name_lens);
+
+            let shift = |x: u32| if x == NO_PARENT { NO_PARENT } else { x + id_base };
+            base.parents.extend(part.parents.iter().map(|&p| shift(p)));
+            base.first_child
+                .extend(part.first_child.iter().map(|&c| shift(c)));
+            base.next_sibling
+                .extend(part.next_sibling.iter().map(|&s| shift(s)));
+
+            base.sizes_lo.extend_from_slice(&part.sizes_lo);
+            base.modified.extend_from_slice(&part.modified);
+            base.flags.extend_from_slice(&part.flags);
+            base.volume_ids
+                .extend(std::iter::repeat_n(slot_vid, part.len()));
+            base.ext_hashes.extend_from_slice(&part.ext_hashes);
+
+            for (k, v) in part.large_size_overrides {
+                base.large_size_overrides.insert(k + id_base, v);
+            }
+            for (k, v) in part.disk_size_overrides {
+                base.disk_size_overrides.insert(k + id_base, v);
+            }
+            for fid in part.free_list {
+                base.free_list.push(fid + id_base);
+            }
+            for (_, did) in part.deferred_free {
+                base.deferred_free.push((slot_vid, did + id_base));
+            }
+            base.live_count += part.live_count;
+            base.dead_name_bytes += part.dead_name_bytes;
+            base.revision = base.revision.wrapping_add(part.revision);
+
+            if let Some(mut vi) = part.volumes.pop() {
+                vi.id = slot_vid;
+                vi.root_entry_id = shift(vi.root_entry_id);
+                merged_vols.push(vi);
+            }
+            let mut frn_tbl = part.frn_maps.pop().unwrap_or_default();
+            frn_tbl.shift_entry_ids(id_base);
+            merged_frns.push(frn_tbl);
+
+            let mut ext_hl = part.extra_hardlinks.pop().unwrap_or_default();
+            for vec in ext_hl.values_mut() {
+                for eid in vec.iter_mut() {
+                    *eid += id_base;
+                }
+            }
+            merged_extras.push(ext_hl);
+        }
+
+        base.volumes = merged_vols;
+        base.frn_maps = merged_frns;
+        base.extra_hardlinks = merged_extras;
+        *base.exclude_cache.get_mut() = None;
+        *base.dir_rank_cache.get_mut() = None;
+        base.delta_log.get_mut().mark_full_rebuild();
+        base.shrink_to_fit();
+        base
     }
 
     /// Inserts an entry, reusing a freed slot if available.
@@ -1049,20 +1216,20 @@ impl SearchIndex {
         }
     }
 
-    /// Reconstructs the parent directory path (excluding the entry's own name).
-    pub fn parent_path(&self, entry_id: u32) -> String {
-        let idx = entry_id as usize;
-        let vol_id = self.volume_ids[idx] as usize;
+    /// Writes a directory's path (or volume root if `dir_id == NO_PARENT`) into `out` without
+    /// allocating intermediate vectors or strings.
+    pub fn write_dir_path_into(&self, dir_id: u32, vol_id: u16, out: &mut String) {
+        out.clear();
         let vol_root = self
             .volumes
-            .get(vol_id)
+            .get(vol_id as usize)
             .map(|v| v.root_label.as_str())
             .unwrap_or("");
 
-        let mut parts: Vec<&str> = Vec::with_capacity(8);
-        let mut cur = self.parents[idx];
-        let mut depth_guard = 0u32;
-        while cur != NO_PARENT && depth_guard < 256 {
+        let mut parts: [u32; 256] = [0; 256];
+        let mut part_len = 0usize;
+        let mut cur = dir_id;
+        while cur != NO_PARENT && part_len < 256 {
             let cidx = cur as usize;
             if cidx >= self.flags.len() || (self.flags[cidx] & FLAG_DELETED != 0) {
                 break;
@@ -1070,25 +1237,22 @@ impl SearchIndex {
             if self.parents[cidx] == NO_PARENT {
                 break;
             }
-            parts.push(
-                self.names
-                    .get_slice(self.name_offsets[cidx], self.name_lens[cidx]),
-            );
+            parts[part_len] = cur;
+            part_len += 1;
             cur = self.parents[cidx];
-            depth_guard += 1;
         }
 
         let sep = if vol_root.starts_with('/') { '/' } else { '\\' };
-        let total_len = vol_root.len()
-            + 1
-            + parts.iter().map(|p| p.len() + 1).sum::<usize>();
-        let mut out = String::with_capacity(total_len);
         out.push_str(vol_root);
         if !vol_root.ends_with(sep) {
             out.push(sep);
         }
-        for part in parts.iter().rev() {
-            out.push_str(part);
+        for &cid in parts[..part_len].iter().rev() {
+            let cidx = cid as usize;
+            out.push_str(
+                self.names
+                    .get_slice(self.name_offsets[cidx], self.name_lens[cidx]),
+            );
             out.push(sep);
         }
         if (sep == '\\' && out.len() > 3 && out.ends_with('\\'))
@@ -1096,21 +1260,48 @@ impl SearchIndex {
         {
             out.pop();
         }
+    }
+
+    /// Writes `entry_id`'s parent directory path into `out`, reusing `out`'s allocation.
+    #[inline]
+    pub fn write_parent_path_into(&self, entry_id: u32, out: &mut String) {
+        let idx = entry_id as usize;
+        self.write_dir_path_into(self.parents[idx], self.volume_ids[idx], out);
+    }
+
+    /// Writes `entry_id`'s full path into `out`, reusing `out`'s allocation.
+    pub fn write_full_path_into(&self, entry_id: u32, out: &mut String) {
+        let idx = entry_id as usize;
+        let vol_root = self
+            .volumes
+            .get(self.volume_ids[idx] as usize)
+            .map(|v| v.root_label.as_str())
+            .unwrap_or("");
+        if self.parents[idx] == NO_PARENT {
+            out.clear();
+            out.push_str(vol_root);
+            return;
+        }
+        self.write_parent_path_into(entry_id, out);
+        let sep = if vol_root.starts_with('/') { '/' } else { '\\' };
+        if !out.ends_with(sep) {
+            out.push(sep);
+        }
+        out.push_str(self.name(entry_id));
+    }
+
+    /// Reconstructs the parent directory path (excluding the entry's own name).
+    pub fn parent_path(&self, entry_id: u32) -> String {
+        let mut out = String::with_capacity(64);
+        self.write_parent_path_into(entry_id, &mut out);
         out
     }
 
     /// Reconstructs the full path including the entry's own filename.
     pub fn full_path(&self, entry_id: u32) -> PathBuf {
-        let parent = self.parent_path(entry_id);
-        let name = self.name(entry_id);
-        let idx = entry_id as usize;
-        if self.parents[idx] == NO_PARENT {
-            return PathBuf::from(&self.volumes[self.volume_ids[idx] as usize].root_label);
-        }
-        let mut p = PathBuf::with_capacity(parent.len() + 1 + name.len());
-        p.push(parent);
-        p.push(name);
-        p
+        let mut out = String::with_capacity(96);
+        self.write_full_path_into(entry_id, &mut out);
+        PathBuf::from(out)
     }
 
     /// Removes all entries belonging to a volume by marking them deleted.
@@ -1214,5 +1405,69 @@ mod ram_tests {
             (per_entry * 6_000_000.0) / (1024.0 * 1024.0)
         );
         assert!(per_entry < 70.0, "unexpected bloat: {per_entry:.2} B/entry");
+    }
+
+    #[test]
+    fn write_full_path_into_matches_full_path() {
+        let mut idx = SearchIndex::with_capacity(8);
+        let vol = idx.add_volume(VolumeInfo {
+            id: 0,
+            root_label: "C:".into(),
+            volume_guid: String::new(),
+            journal_id: 0,
+            next_usn: 0,
+            root_entry_id: 0,
+            is_ntfs: true,
+        });
+        let root = idx.insert_entry(vol, Some(5), NO_PARENT, ".", 0, 0, FLAG_DIR);
+        let dir = idx.insert_entry(vol, Some(10), root, "src", 0, 0, FLAG_DIR);
+        let file_top = idx.insert_entry(vol, Some(11), root, "hosts.txt", 12, 0, 0);
+        let file_sub = idx.insert_entry(vol, Some(12), dir, "main.rs", 34, 0, 0);
+
+        let mut buf = String::new();
+        for id in [root, dir, file_top, file_sub] {
+            idx.write_full_path_into(id, &mut buf);
+            assert_eq!(buf, idx.full_path(id).to_string_lossy());
+        }
+    }
+
+    #[test]
+    fn merge_volume_indexes_preserves_order_and_paths() {
+        let make_vol = |label: &str, files: usize| {
+            let mut idx = SearchIndex::with_capacity(files + 2);
+            let vol = idx.add_volume(VolumeInfo {
+                id: 0,
+                root_label: label.into(),
+                volume_guid: format!("guid-{label}"),
+                journal_id: 1,
+                next_usn: 100,
+                root_entry_id: 0,
+                is_ntfs: true,
+            });
+            let root = idx.insert_entry(vol, Some(5), NO_PARENT, ".", 0, 0, FLAG_DIR);
+            idx.volumes[0].root_entry_id = root;
+            for i in 0..files {
+                let name = format!("file_{label}_{i}.txt");
+                idx.insert_entry(vol, Some(50 + i as u64), root, &name, 1024 + i as u64, 500, 0);
+            }
+            idx
+        };
+
+        let a = make_vol("A:", 2);
+        let c = make_vol("C:", 8);
+        let h = make_vol("H:", 3);
+        let merged = SearchIndex::merge_volume_indexes(vec![a, c, h]);
+
+        assert_eq!(merged.volumes.len(), 3);
+        assert_eq!(merged.volumes[0].root_label, "A:");
+        assert_eq!(merged.volumes[1].root_label, "C:");
+        assert_eq!(merged.volumes[2].root_label, "H:");
+        assert_eq!(merged.live_count, 3 + 2 + 8 + 3);
+        let a_file = merged.frn_get(0, 51).expect("A file");
+        let c_file = merged.frn_get(1, 55).expect("C file");
+        let h_file = merged.frn_get(2, 52).expect("H file");
+        assert_eq!(merged.full_path(a_file).to_string_lossy(), "A:\\file_A:_1.txt");
+        assert_eq!(merged.full_path(c_file).to_string_lossy(), "C:\\file_C:_5.txt");
+        assert_eq!(merged.full_path(h_file).to_string_lossy(), "H:\\file_H:_2.txt");
     }
 }

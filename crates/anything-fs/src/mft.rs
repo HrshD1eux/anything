@@ -45,6 +45,369 @@ pub struct ParsedMftRecord {
     pub names: Vec<ParsedFileName>,
 }
 
+/// Flat reusable MFT chunk batch eliminating per-record `Vec` / `Vec<u16>` / `String`
+/// heap allocations across millions of parsed MFT records.
+#[derive(Debug, Clone, Copy)]
+pub struct MftBatchRecord {
+    pub frn: u64,
+    pub base_frn: u64,
+    pub is_dir: bool,
+    pub is_cloud_placeholder: bool,
+    pub modified_unix: i64,
+    pub data_size: Option<u64>,
+    pub alloc_size: Option<u64>,
+    pub names_start: u32,
+    pub names_len: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MftBatchName {
+    pub parent_frn: u64,
+    pub name_off: u32,
+    pub name_len: u16,
+    pub namespace: u8,
+    pub win_attrs: u32,
+    pub fallback_size: u64,
+    pub fallback_alloc_size: u64,
+    pub fallback_mtime: i64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RawNameSpan {
+    parent_frn: u64,
+    namespace: u8,
+    win_attrs: u32,
+    fallback_size: u64,
+    fallback_alloc_size: u64,
+    fallback_mtime: i64,
+    byte_start: usize,
+    byte_end: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct MftChunkBatch {
+    pub records: Vec<MftBatchRecord>,
+    pub names: Vec<MftBatchName>,
+    pub arena: String,
+    utf16_scratch: Vec<u16>,
+    raw_spans: Vec<RawNameSpan>,
+}
+
+impl MftChunkBatch {
+    pub fn with_capacity(records_cap: usize) -> Self {
+        Self {
+            records: Vec::with_capacity(records_cap),
+            names: Vec::with_capacity(records_cap),
+            arena: String::with_capacity(records_cap * 22),
+            utf16_scratch: Vec::with_capacity(260),
+            raw_spans: Vec::with_capacity(4),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.records.clear();
+        self.names.clear();
+        self.arena.clear();
+    }
+
+    #[inline]
+    pub fn record_names(&self, rec: &MftBatchRecord) -> &[MftBatchName] {
+        let start = rec.names_start as usize;
+        let end = start + rec.names_len as usize;
+        &self.names[start..end]
+    }
+
+    #[inline]
+    pub fn name_str(&self, name: &MftBatchName) -> &str {
+        let start = name.name_off as usize;
+        let end = start + name.name_len as usize;
+        &self.arena[start..end]
+    }
+
+    pub fn to_parsed_record(&self, rec: &MftBatchRecord) -> ParsedMftRecord {
+        let names = self
+            .record_names(rec)
+            .iter()
+            .map(|n| ParsedFileName {
+                parent_frn: n.parent_frn,
+                name: self.name_str(n).to_string(),
+                namespace: n.namespace,
+                win_attrs: n.win_attrs,
+                fallback_size: n.fallback_size,
+                fallback_alloc_size: n.fallback_alloc_size,
+                fallback_mtime: n.fallback_mtime,
+            })
+            .collect();
+        ParsedMftRecord {
+            frn: rec.frn,
+            base_frn: rec.base_frn,
+            is_dir: rec.is_dir,
+            is_cloud_placeholder: rec.is_cloud_placeholder,
+            modified_unix: rec.modified_unix,
+            data_size: rec.data_size,
+            alloc_size: rec.alloc_size,
+            names,
+        }
+    }
+
+    /// Parses one MFT record in-place directly into the reusable batch buffers, skipping
+    /// DOS 8.3 alias decoding when a Win32/POSIX name exists for the same parent directory.
+    pub fn parse_record(&mut self, record_index: u64, record: &mut [u8]) -> bool {
+        if !apply_usa_fixup(record) {
+            return false;
+        }
+
+        let Some(flags_bytes) = record.get(22..24).and_then(|s| s.try_into().ok()) else {
+            return false;
+        };
+        let flags = u16::from_le_bytes(flags_bytes);
+        if flags & MFT_FLAG_IN_USE == 0 {
+            return false;
+        }
+        let is_dir = flags & MFT_FLAG_DIRECTORY != 0;
+
+        let Some(used_bytes) = record.get(24..28).and_then(|s| s.try_into().ok()) else {
+            return false;
+        };
+        let bytes_used = u32::from_le_bytes(used_bytes) as usize;
+        let max_len = bytes_used.min(record.len());
+        let Some(first_bytes) = record.get(20..22).and_then(|s| s.try_into().ok()) else {
+            return false;
+        };
+        let first_attr = u16::from_le_bytes(first_bytes) as usize;
+        if first_attr >= max_len {
+            return false;
+        }
+
+        let Some(base_bytes) = record.get(32..40).and_then(|s| s.try_into().ok()) else {
+            return false;
+        };
+        let base_frn = u64::from_le_bytes(base_bytes) & FRN_MASK;
+
+        let mut modified_unix = 0i64;
+        let mut si_attrs = 0u32;
+        let mut data_size: Option<u64> = None;
+        let mut alloc_size: Option<u64> = None;
+        let mut wof_alloc_size: Option<u64> = None;
+        self.raw_spans.clear();
+
+        let mut offset = first_attr;
+        while offset + 8 <= max_len {
+            let attr_type = u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+            if attr_type == ATTR_END {
+                break;
+            }
+            let attr_len =
+                u32::from_le_bytes(record[offset + 4..offset + 8].try_into().unwrap()) as usize;
+            if attr_len < 16 || offset + attr_len > max_len {
+                break;
+            }
+
+            let attr = &record[offset..offset + attr_len];
+            let non_resident = attr[8];
+            let attr_name_len = attr[9];
+
+            match attr_type {
+                ATTR_STANDARD_INFORMATION if non_resident == 0 && attr.len() >= 24 => {
+                    let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
+                    let val_off = u16::from_le_bytes(attr[20..22].try_into().unwrap()) as usize;
+                    if val_len >= 16 && val_off + 16 <= attr.len() {
+                        let ft =
+                            i64::from_le_bytes(attr[val_off + 8..val_off + 16].try_into().unwrap());
+                        modified_unix = filetime_to_unix_secs(ft);
+                    }
+                    if val_len >= 36 && val_off + 36 <= attr.len() {
+                        si_attrs = u32::from_le_bytes(
+                            attr[val_off + 32..val_off + 36].try_into().unwrap(),
+                        );
+                    }
+                }
+                ATTR_FILE_NAME if non_resident == 0 && attr.len() >= 24 => {
+                    let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
+                    let val_off = u16::from_le_bytes(attr[20..22].try_into().unwrap()) as usize;
+                    if val_len >= 66 && val_off + val_len <= attr.len() {
+                        let body = &attr[val_off..val_off + val_len];
+                        let parent_frn =
+                            u64::from_le_bytes(body[0..8].try_into().unwrap()) & FRN_MASK;
+                        let fn_mtime_ft = i64::from_le_bytes(body[16..24].try_into().unwrap());
+                        let fn_alloc_size = u64::from_le_bytes(body[40..48].try_into().unwrap());
+                        let real_size = u64::from_le_bytes(body[48..56].try_into().unwrap());
+                        let win_attrs = u32::from_le_bytes(body[56..60].try_into().unwrap());
+                        let name_chars = body[64] as usize;
+                        let namespace = body[65];
+
+                        let name_byte_start = offset + val_off + 66;
+                        let name_byte_end = name_byte_start + name_chars * 2;
+                        if 66 + name_chars * 2 <= body.len() {
+                            self.raw_spans.push(RawNameSpan {
+                                parent_frn,
+                                namespace,
+                                win_attrs,
+                                fallback_size: real_size,
+                                fallback_alloc_size: fn_alloc_size,
+                                fallback_mtime: filetime_to_unix_secs(fn_mtime_ft),
+                                byte_start: name_byte_start,
+                                byte_end: name_byte_end,
+                            });
+                        }
+                    }
+                }
+                ATTR_DATA if attr_name_len == 0 => {
+                    if non_resident == 0 && attr.len() >= 20 {
+                        let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as u64;
+                        data_size = Some(val_len);
+                        alloc_size = Some(val_len);
+                    } else if non_resident == 1 && attr.len() >= 56 {
+                        let lowest_vcn = i64::from_le_bytes(attr[16..24].try_into().unwrap());
+                        if lowest_vcn == 0 {
+                            let attr_flags = u16::from_le_bytes(attr[12..14].try_into().unwrap());
+                            let run_off =
+                                u16::from_le_bytes(attr[32..34].try_into().unwrap()) as usize;
+                            let comp_unit = u16::from_le_bytes(attr[34..36].try_into().unwrap());
+                            let allocated_len =
+                                u64::from_le_bytes(attr[40..48].try_into().unwrap());
+                            let real_size = u64::from_le_bytes(attr[48..56].try_into().unwrap());
+                            let phys = if (attr_flags & (ATTR_FLAG_COMPRESSED | ATTR_FLAG_SPARSE)
+                                != 0)
+                                && comp_unit > 0
+                                && run_off >= 72
+                                && attr.len() >= 72
+                            {
+                                u64::from_le_bytes(attr[64..72].try_into().unwrap())
+                            } else {
+                                allocated_len
+                            };
+                            data_size = Some(real_size);
+                            alloc_size = Some(phys);
+                        }
+                    }
+                }
+                ATTR_DATA if attr_name_len == 17 && attr.len() >= 24 => {
+                    let name_off = u16::from_le_bytes(attr[10..12].try_into().unwrap()) as usize;
+                    let name_end = name_off + (attr_name_len as usize) * 2;
+                    if name_end <= attr.len()
+                        && eq_utf16_ascii(&attr[name_off..name_end], b"WofCompressedData")
+                    {
+                        if non_resident == 0 && attr.len() >= 20 {
+                            let val_len =
+                                u32::from_le_bytes(attr[16..20].try_into().unwrap()) as u64;
+                            wof_alloc_size = Some(val_len);
+                        } else if non_resident == 1 && attr.len() >= 56 {
+                            let lowest_vcn = i64::from_le_bytes(attr[16..24].try_into().unwrap());
+                            if lowest_vcn == 0 {
+                                let attr_flags =
+                                    u16::from_le_bytes(attr[12..14].try_into().unwrap());
+                                let run_off =
+                                    u16::from_le_bytes(attr[32..34].try_into().unwrap()) as usize;
+                                let comp_unit =
+                                    u16::from_le_bytes(attr[34..36].try_into().unwrap());
+                                let phys =
+                                    if (attr_flags & (ATTR_FLAG_COMPRESSED | ATTR_FLAG_SPARSE) != 0)
+                                        && comp_unit > 0
+                                        && run_off >= 72
+                                        && attr.len() >= 72
+                                    {
+                                        u64::from_le_bytes(attr[64..72].try_into().unwrap())
+                                    } else {
+                                        u64::from_le_bytes(attr[40..48].try_into().unwrap())
+                                    };
+                                wof_alloc_size = Some(phys);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            offset += attr_len;
+        }
+
+        let has_recall =
+            si_attrs & (WIN_ATTR_RECALL_ON_OPEN | WIN_ATTR_RECALL_ON_DATA_ACCESS) != 0;
+        let is_cloud_placeholder =
+            has_recall || ((si_attrs & WIN_ATTR_OFFLINE != 0) && alloc_size.unwrap_or(0) == 0);
+
+        if is_cloud_placeholder {
+            alloc_size = Some(0);
+        } else if let Some(wof) = wof_alloc_size {
+            if wof > 0 {
+                alloc_size = Some(wof);
+            }
+        }
+
+        let names_start = self.names.len() as u32;
+        for span in &self.raw_spans {
+            if span.namespace == NAMESPACE_DOS
+                && self.raw_spans.iter().any(|other| {
+                    other.parent_frn == span.parent_frn && other.namespace != NAMESPACE_DOS
+                })
+            {
+                continue;
+            }
+            let name_off = self.arena.len() as u32;
+            decode_utf16le_into(
+                &record[span.byte_start..span.byte_end],
+                &mut self.utf16_scratch,
+                &mut self.arena,
+            );
+            let name_len = (self.arena.len() as u32 - name_off) as u16;
+            self.names.push(MftBatchName {
+                parent_frn: span.parent_frn,
+                name_off,
+                name_len,
+                namespace: span.namespace,
+                win_attrs: span.win_attrs,
+                fallback_size: span.fallback_size,
+                fallback_alloc_size: span.fallback_alloc_size,
+                fallback_mtime: span.fallback_mtime,
+            });
+        }
+        let names_len = (self.names.len() as u32 - names_start) as u16;
+
+        self.records.push(MftBatchRecord {
+            frn: record_index,
+            base_frn,
+            is_dir,
+            is_cloud_placeholder,
+            modified_unix,
+            data_size,
+            alloc_size,
+            names_start,
+            names_len,
+        });
+        true
+    }
+}
+
+/// Decodes little-endian UTF-16 bytes into `out`, using a zero-scratch ASCII fast path.
+#[inline]
+pub fn decode_utf16le_into(bytes: &[u8], utf16_scratch: &mut Vec<u16>, out: &mut String) {
+    let mut is_ascii = true;
+    for chunk in bytes.chunks_exact(2) {
+        if chunk[1] != 0 || chunk[0] >= 0x80 {
+            is_ascii = false;
+            break;
+        }
+    }
+    if is_ascii {
+        out.reserve(bytes.len() / 2);
+        // SAFETY: verified every code unit is 0x0000..=0x007F (valid single-byte ASCII/UTF-8).
+        let buf = unsafe { out.as_mut_vec() };
+        for chunk in bytes.chunks_exact(2) {
+            buf.push(chunk[0]);
+        }
+        return;
+    }
+    utf16_scratch.clear();
+    utf16_scratch.reserve(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        utf16_scratch.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    for ch in std::char::decode_utf16(utf16_scratch.iter().copied()) {
+        out.push(ch.unwrap_or('\u{FFFD}'));
+    }
+}
+
 /// Applies the NTFS Update Sequence Array (USA) fixup to a mutable MFT record buffer.
 /// Returns `false` if the signature is missing or a sector tail fails verification.
 pub fn apply_usa_fixup(record: &mut [u8]) -> bool {
@@ -85,185 +448,11 @@ pub fn apply_usa_fixup(record: &mut [u8]) -> bool {
 /// Parses a single MFT record in-place (performing USA fixup first).
 /// Returns `None` if the record is unused, corrupt, or invalid.
 pub fn parse_mft_record(record_index: u64, record: &mut [u8]) -> Option<ParsedMftRecord> {
-    if !apply_usa_fixup(record) {
+    let mut batch = MftChunkBatch::with_capacity(1);
+    if !batch.parse_record(record_index, record) {
         return None;
     }
-
-    let flags = u16::from_le_bytes(record[22..24].try_into().ok()?);
-    if flags & MFT_FLAG_IN_USE == 0 {
-        return None;
-    }
-    let is_dir = flags & MFT_FLAG_DIRECTORY != 0;
-
-    let bytes_used = u32::from_le_bytes(record[24..28].try_into().ok()?) as usize;
-    let max_len = bytes_used.min(record.len());
-    let first_attr = u16::from_le_bytes(record[20..22].try_into().ok()?) as usize;
-    if first_attr >= max_len {
-        return None;
-    }
-
-    let base_ref_raw = u64::from_le_bytes(record[32..40].try_into().ok()?);
-    let base_frn = base_ref_raw & FRN_MASK;
-
-    let mut modified_unix = 0i64;
-    let mut si_attrs = 0u32;
-    let mut data_size: Option<u64> = None;
-    let mut alloc_size: Option<u64> = None;
-    let mut wof_alloc_size: Option<u64> = None;
-    let mut names: Vec<ParsedFileName> = Vec::with_capacity(2);
-
-    let mut offset = first_attr;
-    while offset + 8 <= max_len {
-        let attr_type = u32::from_le_bytes(record[offset..offset + 4].try_into().ok()?);
-        if attr_type == ATTR_END {
-            break;
-        }
-        let attr_len = u32::from_le_bytes(record[offset + 4..offset + 8].try_into().ok()?) as usize;
-        if attr_len < 16 || offset + attr_len > max_len {
-            break;
-        }
-
-        let attr = &record[offset..offset + attr_len];
-        let non_resident = attr[8];
-        let attr_name_len = attr[9];
-
-        match attr_type {
-            ATTR_STANDARD_INFORMATION if non_resident == 0 && attr.len() >= 24 => {
-                let val_len = u32::from_le_bytes(attr[16..20].try_into().ok()?) as usize;
-                let val_off = u16::from_le_bytes(attr[20..22].try_into().ok()?) as usize;
-                if val_len >= 16 && val_off + 16 <= attr.len() {
-                    // +8 inside $STANDARD_INFORMATION is File Modification Time (FILETIME)
-                    let ft = i64::from_le_bytes(attr[val_off + 8..val_off + 16].try_into().ok()?);
-                    modified_unix = filetime_to_unix_secs(ft);
-                }
-                if val_len >= 36 && val_off + 36 <= attr.len() {
-                    si_attrs =
-                        u32::from_le_bytes(attr[val_off + 32..val_off + 36].try_into().ok()?);
-                }
-            }
-            ATTR_FILE_NAME if non_resident == 0 && attr.len() >= 24 => {
-                let val_len = u32::from_le_bytes(attr[16..20].try_into().ok()?) as usize;
-                let val_off = u16::from_le_bytes(attr[20..22].try_into().ok()?) as usize;
-                if val_len >= 66 && val_off + val_len <= attr.len() {
-                    let body = &attr[val_off..val_off + val_len];
-                    let parent_frn = u64::from_le_bytes(body[0..8].try_into().ok()?) & FRN_MASK;
-                    let fn_mtime_ft = i64::from_le_bytes(body[16..24].try_into().ok()?);
-                    let fn_alloc_size = u64::from_le_bytes(body[40..48].try_into().ok()?);
-                    let real_size = u64::from_le_bytes(body[48..56].try_into().ok()?);
-                    let win_attrs = u32::from_le_bytes(body[56..60].try_into().ok()?);
-                    let name_chars = body[64] as usize;
-                    let namespace = body[65];
-
-                    let name_byte_end = 66 + name_chars * 2;
-                    if name_byte_end <= body.len() {
-                        let mut utf16 = Vec::with_capacity(name_chars);
-                        for chunk in body[66..name_byte_end].chunks_exact(2) {
-                            utf16.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-                        }
-                        let name = String::from_utf16_lossy(&utf16);
-                        names.push(ParsedFileName {
-                            parent_frn,
-                            name,
-                            namespace,
-                            win_attrs,
-                            fallback_size: real_size,
-                            fallback_alloc_size: fn_alloc_size,
-                            fallback_mtime: filetime_to_unix_secs(fn_mtime_ft),
-                        });
-                    }
-                }
-            }
-            ATTR_DATA if attr_name_len == 0 => {
-                // Only unnamed $DATA stream represents primary file contents.
-                if non_resident == 0 && attr.len() >= 20 {
-                    let val_len = u32::from_le_bytes(attr[16..20].try_into().ok()?) as u64;
-                    data_size = Some(val_len);
-                    alloc_size = Some(val_len);
-                } else if non_resident == 1 && attr.len() >= 56 {
-                    // Only LowestVcn == 0 holds the true DataSize/AllocatedSize/TotalAllocated.
-                    let lowest_vcn = i64::from_le_bytes(attr[16..24].try_into().ok()?);
-                    if lowest_vcn == 0 {
-                        let attr_flags = u16::from_le_bytes(attr[12..14].try_into().ok()?);
-                        let run_off = u16::from_le_bytes(attr[32..34].try_into().ok()?) as usize;
-                        let comp_unit = u16::from_le_bytes(attr[34..36].try_into().ok()?);
-                        let allocated_len = u64::from_le_bytes(attr[40..48].try_into().ok()?);
-                        let real_size = u64::from_le_bytes(attr[48..56].try_into().ok()?);
-                        let phys = if (attr_flags & (ATTR_FLAG_COMPRESSED | ATTR_FLAG_SPARSE) != 0)
-                            && comp_unit > 0
-                            && run_off >= 72
-                            && attr.len() >= 72
-                        {
-                            u64::from_le_bytes(attr[64..72].try_into().ok()?)
-                        } else {
-                            allocated_len
-                        };
-                        data_size = Some(real_size);
-                        alloc_size = Some(phys);
-                    }
-                }
-            }
-            ATTR_DATA if attr_name_len == 17 && attr.len() >= 24 => {
-                // Windows CompactOS / WOF stores physical compressed blocks in `$DATA:WofCompressedData`.
-                let name_off = u16::from_le_bytes(attr[10..12].try_into().ok()?) as usize;
-                let name_end = name_off + (attr_name_len as usize) * 2;
-                if name_end <= attr.len()
-                    && eq_utf16_ascii(&attr[name_off..name_end], b"WofCompressedData")
-                {
-                    if non_resident == 0 && attr.len() >= 20 {
-                        let val_len = u32::from_le_bytes(attr[16..20].try_into().ok()?) as u64;
-                        wof_alloc_size = Some(val_len);
-                    } else if non_resident == 1 && attr.len() >= 56 {
-                        let lowest_vcn = i64::from_le_bytes(attr[16..24].try_into().ok()?);
-                        if lowest_vcn == 0 {
-                            let attr_flags = u16::from_le_bytes(attr[12..14].try_into().ok()?);
-                            let run_off = u16::from_le_bytes(attr[32..34].try_into().ok()?) as usize;
-                            let comp_unit = u16::from_le_bytes(attr[34..36].try_into().ok()?);
-                            let phys = if (attr_flags & (ATTR_FLAG_COMPRESSED | ATTR_FLAG_SPARSE)
-                                != 0)
-                                && comp_unit > 0
-                                && run_off >= 72
-                                && attr.len() >= 72
-                            {
-                                u64::from_le_bytes(attr[64..72].try_into().ok()?)
-                            } else {
-                                u64::from_le_bytes(attr[40..48].try_into().ok()?)
-                            };
-                            wof_alloc_size = Some(phys);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        offset += attr_len;
-    }
-
-    // Only treat as an unhydrated cloud placeholder from authoritative $STANDARD_INFORMATION
-    // recall attributes (or OFFLINE when no clusters are allocated). Never drop non-zero
-    // physical allocation on local files that happen to carry legacy OFFLINE bits.
-    let has_recall = si_attrs & (WIN_ATTR_RECALL_ON_OPEN | WIN_ATTR_RECALL_ON_DATA_ACCESS) != 0;
-    let is_cloud_placeholder =
-        has_recall || ((si_attrs & WIN_ATTR_OFFLINE != 0) && alloc_size.unwrap_or(0) == 0);
-
-    if is_cloud_placeholder {
-        alloc_size = Some(0);
-    } else if let Some(wof) = wof_alloc_size {
-        if wof > 0 {
-            alloc_size = Some(wof);
-        }
-    }
-
-    Some(ParsedMftRecord {
-        frn: record_index,
-        base_frn,
-        is_dir,
-        is_cloud_placeholder,
-        modified_unix,
-        data_size,
-        alloc_size,
-        names,
-    })
+    batch.records.first().map(|rec| batch.to_parsed_record(rec))
 }
 
 #[inline]

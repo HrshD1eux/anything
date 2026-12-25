@@ -22,13 +22,13 @@ use anything_fs::usn::spawn_usn_watcher;
 use anything_fs::volume::query_usn_journal;
 use anything_fs::{
     enumerate_non_ntfs_fixed_roots, enumerate_ntfs_volumes, index_directory_walk_with_id,
-    index_ntfs_volume, is_elevated, spawn_directory_watcher,
+    index_ntfs_volumes_parallel, is_elevated, spawn_directory_watcher,
 };
 use anything_query::{
-    collect_duplicate_size_candidates, compute_all_folder_totals, execute_query_ids_narrowed,
-    execute_query_ids_with_lock_and_content, finalize_duplicates, materialize_rows,
-    query_disk_usage, CachedFolderTotals, CachedQueryIds, DupeMode, ScopedContentIndex, SortDir,
-    SortField,
+    collect_duplicate_size_candidates, compute_all_folder_totals,
+    execute_query_ids_narrowed_with_superset, execute_query_ids_with_lock_and_narrow,
+    finalize_duplicates, materialize_rows, query_disk_usage, CachedFolderTotals, CachedQueryIds,
+    DupeMode, ScopedContentIndex, SortDir, SortField,
 };
 use tracing::{error, info, warn};
 #[cfg(windows)]
@@ -323,9 +323,19 @@ struct CacheKey {
     revision: u64,
 }
 
+const MAX_NARROW_CACHE_IDS: usize = 1_500_000;
+
 struct CachedQueryEntry {
     key: CacheKey,
     data: Arc<CachedQueryIds>,
+}
+
+struct NarrowCacheEntry {
+    query: String,
+    modes: IpcSearchModes,
+    excludes: Vec<String>,
+    revision: u64,
+    ids: Arc<Vec<u32>>,
 }
 
 struct HttpServerState {
@@ -358,6 +368,7 @@ struct DaemonState {
     custom_includes: Mutex<Vec<IncludedWatch>>,
     empty_query_cache: Mutex<Option<CachedQueryEntry>>,
     query_cache: Mutex<VecDeque<CachedQueryEntry>>,
+    narrow_cache: Mutex<VecDeque<NarrowCacheEntry>>,
     totals_cache: Mutex<Option<CachedFolderTotals>>,
     http_server: Mutex<HttpServerState>,
     etp_server: Mutex<EtpServerState>,
@@ -422,6 +433,7 @@ fn run_daemon(
         custom_includes: Mutex::new(Vec::new()),
         empty_query_cache: Mutex::new(None),
         query_cache: Mutex::new(VecDeque::with_capacity(64)),
+        narrow_cache: Mutex::new(VecDeque::with_capacity(2)),
         totals_cache: Mutex::new(None),
         http_server: Mutex::new(HttpServerState {
             enabled: initial_http_handle.is_some(),
@@ -551,9 +563,9 @@ fn run_daemon(
         }
 
         if !loaded_valid {
-            let mut fresh = SearchIndex::with_capacity(1_000_000);
-            for vol in &ntfs_volumes {
-                match index_ntfs_volume(&mut fresh, vol) {
+            let (mut fresh, vol_results) = index_ntfs_volumes_parallel(&ntfs_volumes);
+            for (label, res) in vol_results {
+                match res {
                     Ok(stats) => {
                         info!(
                             volume = %stats.volume,
@@ -563,7 +575,7 @@ fn run_daemon(
                             "NTFS volume indexed"
                         );
                     }
-                    Err(e) => error!(volume = %vol.root_label, error = %e, "volume scan failed"),
+                    Err(e) => error!(volume = %label, error = %e, "volume scan failed"),
                 }
             }
             for root in non_ntfs_roots {
@@ -1194,22 +1206,51 @@ fn handle_cached_query(
             }
         }
 
-        // Fast incremental narrowing when an exact, untruncated prefix match is already cached.
-        let narrow_superset = if !is_empty && !fuzzy && !modes.regex_mode {
-            let guard = state.query_cache.lock();
-            guard
-                .iter()
-                .rev()
-                .filter(|e| {
-                    e.key.revision == rev_before
-                        && !e.key.fuzzy
-                        && e.key.modes == modes
-                        && e.key.excludes == excludes
-                        && e.data.total_hits == e.data.matched_ids.len()
-                        && can_narrow_prefix(&e.key.query, &query)
-                })
-                .min_by_key(|e| e.data.matched_ids.len())
-                .map(|e| Arc::clone(&e.data))
+        // Fast incremental narrowing when an exact prefix match is cached (either untruncated
+        // <= 50k in `query_cache` or up to 1.5M IDs in `narrow_cache`).
+        let narrow_superset: Option<Arc<Vec<u32>>> = if !is_empty && !fuzzy && !modes.regex_mode {
+            let best_narrow = {
+                let guard = state.narrow_cache.lock();
+                guard
+                    .iter()
+                    .rev()
+                    .filter(|e| {
+                        e.revision == rev_before
+                            && e.modes == modes
+                            && e.excludes == excludes
+                            && can_narrow_prefix(&e.query, &query)
+                    })
+                    .min_by_key(|e| e.ids.len())
+                    .map(|e| Arc::clone(&e.ids))
+            };
+            let best_query = {
+                let guard = state.query_cache.lock();
+                guard
+                    .iter()
+                    .rev()
+                    .filter(|e| {
+                        e.key.revision == rev_before
+                            && !e.key.fuzzy
+                            && e.key.modes == modes
+                            && e.key.excludes == excludes
+                            && e.data.total_hits == e.data.matched_ids.len()
+                            && can_narrow_prefix(&e.key.query, &query)
+                    })
+                    .min_by_key(|e| e.data.matched_ids.len())
+                    .map(|e| e.data.matched_ids.clone())
+            };
+            match (best_narrow, best_query) {
+                (Some(n), Some(q)) => {
+                    if q.len() <= n.len() {
+                        Some(Arc::new(q))
+                    } else {
+                        Some(n)
+                    }
+                }
+                (Some(n), None) => Some(n),
+                (None, Some(q)) => Some(Arc::new(q)),
+                (None, None) => None,
+            }
         } else {
             None
         };
@@ -1217,19 +1258,20 @@ fn handle_cached_query(
         let fresh_opt = narrow_superset
             .as_ref()
             .and_then(|sup| {
-                execute_query_ids_narrowed(
+                execute_query_ids_narrowed_with_superset(
                     &state.index,
                     &query,
                     sf,
                     sd,
                     modes.into(),
-                    &sup.matched_ids,
+                    sup.as_slice(),
+                    MAX_NARROW_CACHE_IDS,
                     Some(&my_cancel),
                 )
             })
             .or_else(|| {
                 let content_guard = state.content_index.read();
-                execute_query_ids_with_lock_and_content(
+                execute_query_ids_with_lock_and_narrow(
                     &state.index,
                     &query,
                     sf,
@@ -1238,11 +1280,12 @@ fn handle_cached_query(
                     modes.into(),
                     &excludes,
                     Some(&*content_guard),
+                    MAX_NARROW_CACHE_IDS,
                     Some(&my_cancel),
                 )
             });
 
-        let Some(fresh) = fresh_opt else {
+        let Some((fresh, narrow_ids_opt)) = fresh_opt else {
             let live_cnt = state.index.read().live_count;
             return IpcResponse::QueryResult {
                 total_indexed: live_cnt,
@@ -1252,6 +1295,26 @@ fn handle_cached_query(
                 indexing: is_indexing,
             };
         };
+
+        if let Some(narrow_ids) = narrow_ids_opt {
+            let mut nguard = state.narrow_cache.lock();
+            nguard.retain(|e| {
+                !(e.revision == rev_before
+                    && e.modes == modes
+                    && e.excludes == excludes
+                    && e.query == query)
+            });
+            if nguard.len() >= 2 {
+                nguard.pop_front();
+            }
+            nguard.push_back(NarrowCacheEntry {
+                query: query.clone(),
+                modes,
+                excludes: excludes.clone(),
+                revision: rev_before,
+                ids: Arc::new(narrow_ids),
+            });
+        }
 
         let arc_fresh = Arc::new(fresh);
         if is_empty {
