@@ -126,6 +126,8 @@ pub fn locale_search_dirs() -> Vec<PathBuf> {
             dirs.push(cand);
         }
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    dirs.push(PathBuf::from("/usr/share/anything/locales"));
     dirs
 }
 
@@ -270,5 +272,35 @@ mod tests {
         let m = parse_flat_json(r#"{"nav.search": "搜索", "esc": "a\"b\\c\n\u4e2d\u6587"}"#);
         assert_eq!(m.get("nav.search").map(String::as_str), Some("搜索"));
         assert_eq!(m.get("esc").map(String::as_str), Some("a\"b\\c\n中文"));
+    }
+
+    #[test]
+    fn all_bundled_locale_files_parse_with_all_english_keys() {
+        let en = LocaleCatalog::english();
+        let locales_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(&locales_dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            count += 1;
+            let raw = std::fs::read_to_string(&path).unwrap();
+            let parsed = parse_flat_json(&raw);
+            assert!(
+                !parsed.is_empty(),
+                "locale file {} parsed empty",
+                path.display()
+            );
+            for key in en.strings.keys() {
+                assert!(
+                    parsed.get(key).is_some_and(|v| !v.is_empty()),
+                    "locale file {} missing key `{key}`",
+                    path.display()
+                );
+            }
+        }
+        assert!(count >= 16, "expected >= 16 locale files, got {count}");
     }
 }

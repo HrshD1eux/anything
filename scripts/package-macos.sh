@@ -16,11 +16,12 @@ cargo build --release --workspace
 STAGE_DIR="$DIST_DIR/macos-stage"
 rm -rf "$STAGE_DIR"
 APP_DIR="$STAGE_DIR/Anything.app"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+mkdir -p "$APP_DIR/Contents/MacOS/locales" "$APP_DIR/Contents/Resources"
 
 cp "target/release/anything" "$APP_DIR/Contents/MacOS/anything"
 cp "target/release/anything-service" "$APP_DIR/Contents/MacOS/anything-service"
 cp "target/release/anything-cli" "$APP_DIR/Contents/MacOS/anything-cli"
+cp crates/anything-ui/locales/*.json "$APP_DIR/Contents/MacOS/locales/"
 chmod +x "$APP_DIR/Contents/MacOS/anything" "$APP_DIR/Contents/MacOS/anything-service" "$APP_DIR/Contents/MacOS/anything-cli"
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF

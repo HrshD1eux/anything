@@ -148,8 +148,16 @@ pub fn contains_ci(hay: &str, needle_lower: &str, scratch: &mut String) -> bool 
     if nb.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        return find_ascii_ci(hay.as_bytes(), nb).is_some();
+    if needle_lower.is_ascii() {
+        if find_ascii_ci(hay.as_bytes(), nb).is_some() {
+            return true;
+        }
+        // Only Kelvin sign (U+212A -> 'k') and Latin small long s (U+017F -> 's') fold non-ASCII to ASCII.
+        if hay.is_ascii() || (!nb.contains(&b'k') && !nb.contains(&b's')) {
+            return false;
+        }
+    } else if hay.is_ascii() {
+        return false;
     }
     write_lowercase_into(hay, scratch);
     memchr::memmem::find(scratch.as_bytes(), nb).is_some()
@@ -168,6 +176,13 @@ pub fn find_ascii_ci(hay: &[u8], needle_lower: &[u8]) -> Option<usize> {
     }
     let first_lo = needle_lower[0];
     let first_hi = first_lo.to_ascii_uppercase();
+    if nlen == 1 {
+        return if first_lo == first_hi {
+            memchr::memchr(first_lo, hay)
+        } else {
+            memchr::memchr2(first_lo, first_hi, hay)
+        };
+    }
     let limit = hay.len() - nlen + 1;
     let mut pos = 0usize;
     let search = &hay[..limit];
@@ -189,18 +204,28 @@ pub fn find_ascii_ci(hay: &[u8], needle_lower: &[u8]) -> Option<usize> {
     None
 }
 
-/// Allocation-free case-insensitive comparison optimized for ASCII filenames.
+/// Allocation-free case-insensitive comparison optimized for ASCII filenames
+/// (single-pass without pre-scanning `is_ascii()`).
 #[inline]
 pub fn cmp_str_ci(a: &str, b: &str) -> std::cmp::Ordering {
-    if a.is_ascii() && b.is_ascii() {
-        let ab = a.as_bytes().iter().map(|c| c.to_ascii_lowercase());
-        let bb = b.as_bytes().iter().map(|c| c.to_ascii_lowercase());
-        ab.cmp(bb)
-    } else {
-        let ac = a.chars().flat_map(char::to_lowercase);
-        let bc = b.chars().flat_map(char::to_lowercase);
-        ac.cmp(bc)
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let min_len = ab.len().min(bb.len());
+    for i in 0..min_len {
+        let ba = ab[i];
+        let b_byte = bb[i];
+        if (ba | b_byte) >= 0x80 {
+            let ac = a[i..].chars().flat_map(char::to_lowercase);
+            let bc = b[i..].chars().flat_map(char::to_lowercase);
+            return ac.cmp(bc);
+        }
+        let la = ba.to_ascii_lowercase();
+        let lb = b_byte.to_ascii_lowercase();
+        if la != lb {
+            return la.cmp(&lb);
+        }
     }
+    ab.len().cmp(&bb.len())
 }
 
 /// Computes an exact 64-bit FNV-1a hash of the lowercase form of `s` without allocating.

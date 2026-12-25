@@ -27,11 +27,13 @@ mkdir -p \
   "$DEB_ROOT/usr/bin" \
   "$DEB_ROOT/usr/share/applications" \
   "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps" \
+  "$DEB_ROOT/usr/share/anything/locales" \
   "$DEB_ROOT/usr/lib/systemd/user"
 
 cp "target/release/anything" "$DEB_ROOT/usr/bin/anything"
 cp "target/release/anything-service" "$DEB_ROOT/usr/bin/anything-service"
 cp "target/release/anything-cli" "$DEB_ROOT/usr/bin/anything-cli"
+cp crates/anything-ui/locales/*.json "$DEB_ROOT/usr/share/anything/locales/"
 chmod 755 "$DEB_ROOT/usr/bin/anything" "$DEB_ROOT/usr/bin/anything-service" "$DEB_ROOT/usr/bin/anything-cli"
 
 cp "docs/assets/icon.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/${APP_ID}.png"
@@ -84,10 +86,11 @@ dpkg-deb --build --root-owner-group "$DEB_ROOT" "$DEB_OUT"
 
 # Also package a portable tar.gz with install.sh / uninstall.sh for non-Debian distros
 TAR_ROOT="$STAGE/anything-${VERSION}-linux-${UNAME_ARCH}"
-mkdir -p "$TAR_ROOT"
+mkdir -p "$TAR_ROOT/locales"
 cp "target/release/anything" "$TAR_ROOT/anything"
 cp "target/release/anything-service" "$TAR_ROOT/anything-service"
 cp "target/release/anything-cli" "$TAR_ROOT/anything-cli"
+cp crates/anything-ui/locales/*.json "$TAR_ROOT/locales/"
 cp "$DEB_ROOT/usr/share/applications/${APP_ID}.desktop" "$TAR_ROOT/${APP_ID}.desktop"
 cp "docs/assets/icon.png" "$TAR_ROOT/${APP_ID}.png"
 cp "README.md" "$TAR_ROOT/README.md"

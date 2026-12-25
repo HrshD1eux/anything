@@ -11,7 +11,7 @@ pub use analysis::{
 };
 pub use content_index::ScopedContentIndex;
 pub use exec::{
-    execute_query, execute_query_ids, execute_query_ids_with_lock,
+    execute_query, execute_query_ids, execute_query_ids_narrowed, execute_query_ids_with_lock,
     execute_query_ids_with_lock_and_content, execute_query_ids_with_lock_cap,
     execute_query_ids_with_lock_cap_and_content, execute_query_ids_with_modes,
     is_cloud_placeholder, materialize_rows, CachedQueryIds, QueryOptions, QueryOutput, ResultRow,

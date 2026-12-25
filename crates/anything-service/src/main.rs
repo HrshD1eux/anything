@@ -25,7 +25,7 @@ use anything_fs::{
     index_ntfs_volume, is_elevated, spawn_directory_watcher,
 };
 use anything_query::{
-    collect_duplicate_size_candidates, compute_all_folder_totals,
+    collect_duplicate_size_candidates, compute_all_folder_totals, execute_query_ids_narrowed,
     execute_query_ids_with_lock_and_content, finalize_duplicates, materialize_rows,
     query_disk_usage, CachedFolderTotals, CachedQueryIds, DupeMode, ScopedContentIndex, SortDir,
     SortField,
@@ -356,6 +356,7 @@ struct DaemonState {
     content_roots_path: PathBuf,
     content_index: Arc<RwLock<ScopedContentIndex>>,
     custom_includes: Mutex<Vec<IncludedWatch>>,
+    empty_query_cache: Mutex<Option<CachedQueryEntry>>,
     query_cache: Mutex<VecDeque<CachedQueryEntry>>,
     totals_cache: Mutex<Option<CachedFolderTotals>>,
     http_server: Mutex<HttpServerState>,
@@ -419,7 +420,8 @@ fn run_daemon(
         content_roots_path: content_roots_path.clone(),
         content_index: Arc::new(RwLock::new(ScopedContentIndex::empty())),
         custom_includes: Mutex::new(Vec::new()),
-        query_cache: Mutex::new(VecDeque::with_capacity(16)),
+        empty_query_cache: Mutex::new(None),
+        query_cache: Mutex::new(VecDeque::with_capacity(64)),
         totals_cache: Mutex::new(None),
         http_server: Mutex::new(HttpServerState {
             enabled: initial_http_handle.is_some(),
@@ -887,6 +889,7 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
                 .collect();
             let indexed_files = built.indexed_file_count();
             *state.content_index.write() = built;
+            *state.empty_query_cache.lock() = None;
             state.query_cache.lock().clear();
             IpcResponse::ContentRoots {
                 paths: active_paths,
@@ -1109,6 +1112,31 @@ fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
     }
 }
 
+#[inline]
+fn can_narrow_prefix(old_q: &str, new_q: &str) -> bool {
+    let old_t = old_q.trim();
+    let new_t = new_q.trim();
+    if old_t.is_empty() || new_t.len() <= old_t.len() || !new_t.starts_with(old_t) {
+        return false;
+    }
+    const UNSAFE_CHARS: &[char] = &['|', '!', '(', ')', '*', '?', '"'];
+    if old_t.contains(UNSAFE_CHARS) || new_t.contains(UNSAFE_CHARS) {
+        return false;
+    }
+    let rest = &new_t[old_t.len()..];
+    if rest.contains([':', '/', '\\']) {
+        return false;
+    }
+    // If appending directly onto the trailing token of `old_t`, ensure that token is a plain word.
+    if !rest.starts_with(char::is_whitespace) {
+        let old_last = old_t.rsplit(char::is_whitespace).next().unwrap_or("");
+        if old_last.contains([':', '/', '\\']) {
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_cached_query(
     state: &Arc<DaemonState>,
@@ -1135,7 +1163,15 @@ fn handle_cached_query(
         revision: rev_before,
     };
 
-    let cached_hit = {
+    let is_empty = query.trim().is_empty();
+    let cached_hit = if is_empty {
+        state
+            .empty_query_cache
+            .lock()
+            .as_ref()
+            .filter(|entry| entry.key == key)
+            .map(|entry| Arc::clone(&entry.data))
+    } else {
         let mut guard = state.query_cache.lock();
         if let Some(pos) = guard.iter().position(|entry| entry.key == key) {
             let entry = guard.remove(pos).unwrap();
@@ -1158,18 +1194,55 @@ fn handle_cached_query(
             }
         }
 
-        let content_guard = state.content_index.read();
-        let Some(fresh) = execute_query_ids_with_lock_and_content(
-            &state.index,
-            &query,
-            sf,
-            sd,
-            fuzzy,
-            modes.into(),
-            &excludes,
-            Some(&*content_guard),
-            Some(&my_cancel),
-        ) else {
+        // Fast incremental narrowing when an exact, untruncated prefix match is already cached.
+        let narrow_superset = if !is_empty && !fuzzy && !modes.regex_mode {
+            let guard = state.query_cache.lock();
+            guard
+                .iter()
+                .rev()
+                .filter(|e| {
+                    e.key.revision == rev_before
+                        && !e.key.fuzzy
+                        && e.key.modes == modes
+                        && e.key.excludes == excludes
+                        && e.data.total_hits == e.data.matched_ids.len()
+                        && can_narrow_prefix(&e.key.query, &query)
+                })
+                .min_by_key(|e| e.data.matched_ids.len())
+                .map(|e| Arc::clone(&e.data))
+        } else {
+            None
+        };
+
+        let fresh_opt = narrow_superset
+            .as_ref()
+            .and_then(|sup| {
+                execute_query_ids_narrowed(
+                    &state.index,
+                    &query,
+                    sf,
+                    sd,
+                    modes.into(),
+                    &sup.matched_ids,
+                    Some(&my_cancel),
+                )
+            })
+            .or_else(|| {
+                let content_guard = state.content_index.read();
+                execute_query_ids_with_lock_and_content(
+                    &state.index,
+                    &query,
+                    sf,
+                    sd,
+                    fuzzy,
+                    modes.into(),
+                    &excludes,
+                    Some(&*content_guard),
+                    Some(&my_cancel),
+                )
+            });
+
+        let Some(fresh) = fresh_opt else {
             let live_cnt = state.index.read().live_count;
             return IpcResponse::QueryResult {
                 total_indexed: live_cnt,
@@ -1181,14 +1254,21 @@ fn handle_cached_query(
         };
 
         let arc_fresh = Arc::new(fresh);
-        let mut guard = state.query_cache.lock();
-        if guard.len() >= 16 {
-            guard.pop_front();
+        if is_empty {
+            *state.empty_query_cache.lock() = Some(CachedQueryEntry {
+                key,
+                data: Arc::clone(&arc_fresh),
+            });
+        } else {
+            let mut guard = state.query_cache.lock();
+            if guard.len() >= 64 {
+                guard.pop_front();
+            }
+            guard.push_back(CachedQueryEntry {
+                key,
+                data: Arc::clone(&arc_fresh),
+            });
         }
-        guard.push_back(CachedQueryEntry {
-            key,
-            data: Arc::clone(&arc_fresh),
-        });
         arc_fresh
     };
 

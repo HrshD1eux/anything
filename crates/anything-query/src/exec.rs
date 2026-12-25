@@ -185,21 +185,14 @@ pub fn execute_query_ids_with_modes(
     let mut highlight_terms = Vec::new();
     expr.primary_highlight_terms(&mut highlight_terms);
 
-    let scored_ids = collect_scored_ids_in_memory(
+    execute_query_ids_in_memory_cap(
         index,
-        &expr,
-        excludes,
-        ContentPolicy::InlineDisk,
-        cancel,
-    )?;
-
-    finish_sort_cached(
-        index,
-        scored_ids,
         &expr,
         highlight_terms,
+        excludes,
         sort_field,
         sort_dir,
+        MAX_DISPLAY_HITS,
         t0,
         cancel,
     )
@@ -311,18 +304,11 @@ pub fn execute_query_ids_with_lock_cap_and_content(
 
     if !expr.has_content_pred() {
         let idx = lock.read();
-        let scored_ids = collect_scored_ids_in_memory(
+        return execute_query_ids_in_memory_cap(
             &idx,
-            &expr,
-            excludes,
-            ContentPolicy::InlineDisk,
-            cancel,
-        )?;
-        return finish_sort_cached_cap(
-            &idx,
-            scored_ids,
             &expr,
             highlight_terms,
+            excludes,
             sort_field,
             sort_dir,
             max_cap,
@@ -530,6 +516,241 @@ fn collect_candidate_ids_any_content(
     }
 
     Some(ids)
+}
+
+/// Executes a query restricting evaluation to an exact superset `candidate_ids` slice
+/// (used for incremental prefix narrowing when a prior search returned all matches).
+#[allow(clippy::too_many_arguments)]
+pub fn execute_query_ids_narrowed(
+    lock: &RwLock<SearchIndex>,
+    query: &str,
+    sort_field: SortField,
+    sort_dir: SortDir,
+    modes: SearchModes,
+    candidate_ids: &[u32],
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
+    let t0 = Instant::now();
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let expr = parse_query_with_options(query, now_secs, false, modes);
+    if expr.has_content_pred() || expr.has_fuzzy_pred() {
+        return None;
+    }
+    let mut highlight_terms = Vec::new();
+    expr.primary_highlight_terms(&mut highlight_terms);
+
+    let idx = lock.read();
+    let mut ids: Vec<u32> = candidate_ids
+        .par_iter()
+        .chunks(4096)
+        .flat_map(|chunk| {
+            if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                return Vec::new();
+            }
+            let mut mctx = MatchCtx::new();
+            let mut local = Vec::new();
+            for &id in chunk {
+                if !idx.is_live(id) {
+                    continue;
+                }
+                if eval_expr(&idx, id, &expr, &mut mctx, ContentPolicy::InlineDisk) {
+                    local.push(id);
+                }
+            }
+            local
+        })
+        .collect();
+
+    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+        return None;
+    }
+
+    let total_hits = ids.len();
+    sort_matches_capped(&idx, &mut ids, sort_field, sort_dir, MAX_DISPLAY_HITS);
+    Some(CachedQueryIds {
+        total_indexed: idx.live_count,
+        total_hits,
+        matched_ids: ids,
+        highlight_terms,
+        elapsed_us: t0.elapsed().as_micros() as u64,
+    })
+}
+
+fn execute_query_ids_in_memory_cap(
+    index: &SearchIndex,
+    expr: &QueryExpr,
+    highlight_terms: Vec<String>,
+    excludes: &[String],
+    sort_field: SortField,
+    sort_dir: SortDir,
+    max_cap: usize,
+    t0: Instant,
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
+    if !expr.has_fuzzy_pred()
+        && max_cap < usize::MAX
+        && matches!(sort_field, SortField::Name | SortField::Size | SortField::Modified)
+        && collect_path_excludes(excludes).is_empty()
+    {
+        return collect_fast_topk_in_memory(
+            index,
+            expr,
+            highlight_terms,
+            excludes,
+            sort_field,
+            sort_dir,
+            max_cap,
+            t0,
+            cancel,
+        );
+    }
+
+    let scored_ids = collect_scored_ids_in_memory(
+        index,
+        expr,
+        excludes,
+        ContentPolicy::InlineDisk,
+        cancel,
+    )?;
+
+    finish_sort_cached_cap(
+        index,
+        scored_ids,
+        expr,
+        highlight_terms,
+        sort_field,
+        sort_dir,
+        max_cap,
+        t0,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_fast_topk_in_memory(
+    index: &SearchIndex,
+    expr: &QueryExpr,
+    highlight_terms: Vec<String>,
+    excludes: &[String],
+    sort_field: SortField,
+    sort_dir: SortDir,
+    max_cap: usize,
+    t0: Instant,
+    cancel: Option<&AtomicBool>,
+) -> Option<CachedQueryIds> {
+    let mask = get_or_build_exclude_mask(index, excludes);
+    let is_match_all = matches!(expr, QueryExpr::Pred(FilterPred::MatchAll));
+    let total = index.len();
+    const CHUNK_SIZE: usize = 65_536;
+    let chunk_count = (total + CHUNK_SIZE - 1) / CHUNK_SIZE;
+    let desc = sort_dir == SortDir::Desc;
+
+    let cmp_name = |&a: &u32, &b: &u32| {
+        let ord = index
+            .is_dir(b)
+            .cmp(&index.is_dir(a))
+            .then_with(|| cmp_str_ci(index.name(a), index.name(b)));
+        if desc { ord.reverse() } else { ord }
+    };
+    let cmp_size = |&a: &u32, &b: &u32| {
+        let ord = index.entry_size(a).cmp(&index.entry_size(b));
+        if desc { ord.reverse() } else { ord }
+    };
+    let cmp_mod = |&a: &u32, &b: &u32| {
+        let ord = index.modified_unix(a).cmp(&index.modified_unix(b));
+        if desc { ord.reverse() } else { ord }
+    };
+
+    let fold_reduce = |cmp: &(dyn Fn(&u32, &u32) -> std::cmp::Ordering + Sync)| -> Option<(usize, Vec<u32>)> {
+        let trim_threshold = max_cap.saturating_mul(2).max(1);
+        let (total_hits, mut top_ids) = (0..chunk_count)
+            .into_par_iter()
+            .fold(
+                || (0usize, Vec::<u32>::new(), MatchCtx::new()),
+                |(mut hits, mut ids, mut mctx), chunk_idx| {
+                    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                        return (hits, ids, mctx);
+                    }
+                    let start = chunk_idx * CHUNK_SIZE;
+                    let end = (start + CHUNK_SIZE).min(total);
+                    if is_match_all {
+                        for id in start..end {
+                            let uid = id as u32;
+                            if index.parents[id] != NO_PARENT && !mask.is_hidden(uid) {
+                                hits += 1;
+                                ids.push(uid);
+                            }
+                        }
+                    } else {
+                        for id in start..end {
+                            let flags = index.flags[id];
+                            if flags & FLAG_DELETED != 0 || index.parents[id] == NO_PARENT {
+                                continue;
+                            }
+                            let uid = id as u32;
+                            mctx.fuzzy_score = 0;
+                            if eval_expr(index, uid, expr, &mut mctx, ContentPolicy::InlineDisk)
+                                && !mask.is_hidden(uid)
+                            {
+                                hits += 1;
+                                ids.push(uid);
+                            }
+                        }
+                    }
+                    if ids.len() >= trim_threshold && max_cap > 0 {
+                        ids.select_nth_unstable_by(max_cap, cmp);
+                        ids.truncate(max_cap);
+                    }
+                    (hits, ids, mctx)
+                },
+            )
+            .map(|(hits, mut ids, _)| {
+                if ids.len() > max_cap {
+                    ids.select_nth_unstable_by(max_cap, cmp);
+                    ids.truncate(max_cap);
+                }
+                (hits, ids)
+            })
+            .reduce(
+                || (0usize, Vec::new()),
+                |(ha, mut ia), (hb, ib)| {
+                    ia.extend(ib);
+                    if ia.len() > max_cap {
+                        ia.select_nth_unstable_by(max_cap, cmp);
+                        ia.truncate(max_cap);
+                    }
+                    (ha + hb, ia)
+                },
+            );
+
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            return None;
+        }
+        if top_ids.len() > max_cap {
+            top_ids.select_nth_unstable_by(max_cap, cmp);
+            top_ids.truncate(max_cap);
+        }
+        top_ids.par_sort_unstable_by(cmp);
+        Some((total_hits, top_ids))
+    };
+
+    let (total_hits, matched_ids) = match sort_field {
+        SortField::Name => fold_reduce(&cmp_name)?,
+        SortField::Size => fold_reduce(&cmp_size)?,
+        SortField::Modified => fold_reduce(&cmp_mod)?,
+        SortField::Path => unreachable!(),
+    };
+
+    Some(CachedQueryIds {
+        total_indexed: index.live_count,
+        total_hits,
+        matched_ids,
+        highlight_terms,
+        elapsed_us: t0.elapsed().as_micros() as u64,
+    })
 }
 
 fn collect_scored_ids_in_memory(
@@ -1935,5 +2156,128 @@ mod tests {
         idx.insert_entry(0, Some(101), root_id, "fresh.rs", 32, 3000, 0);
         let r3 = execute_query(&idx, "fresh.rs", &opts, None);
         assert_eq!(r3.total_hits, 1);
+    }
+
+    #[test]
+    fn fast_topk_cap_preserves_exact_total_hits_and_sort_order() {
+        let mut idx = build_sample_index();
+        let root_id = 0u32;
+        for (i, name) in ["zebra.txt", "alpha.txt", "middle.txt", "beta.txt"]
+            .into_iter()
+            .enumerate()
+        {
+            idx.insert_entry(0, Some(500 + i as u64), root_id, name, 100 + i as u64, 5000, 0);
+        }
+
+        let expr = parse_query_with_options("", 0, false, SearchModes::default());
+        let uncapped = execute_query_ids_in_memory_cap(
+            &idx,
+            &expr,
+            Vec::new(),
+            &[],
+            SortField::Name,
+            SortDir::Asc,
+            usize::MAX,
+            Instant::now(),
+            None,
+        )
+        .unwrap();
+        let capped = execute_query_ids_in_memory_cap(
+            &idx,
+            &expr,
+            Vec::new(),
+            &[],
+            SortField::Name,
+            SortDir::Asc,
+            3,
+            Instant::now(),
+            None,
+        )
+        .unwrap();
+
+        assert!(uncapped.total_hits > 3);
+        assert_eq!(capped.total_hits, uncapped.total_hits);
+        assert_eq!(capped.matched_ids.len(), 3);
+        assert_eq!(capped.matched_ids, uncapped.matched_ids[..3]);
+    }
+
+    #[test]
+    fn incremental_narrowed_query_matches_full_query() {
+        let mut idx = build_sample_index();
+        let root_id = 0u32;
+        for (i, name) in [
+            "report_2025.pdf",
+            "report_2026.pdf",
+            "readme.md",
+            "release.zip",
+            "notes.txt",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            idx.insert_entry(0, Some(600 + i as u64), root_id, name, 256, 6000, 0);
+        }
+
+        let lock = RwLock::new(idx);
+        let r_res = execute_query_ids_with_lock(
+            &lock,
+            "r",
+            SortField::Name,
+            SortDir::Asc,
+            false,
+            SearchModes::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        let re_narrowed = execute_query_ids_narrowed(
+            &lock,
+            "re",
+            SortField::Name,
+            SortDir::Asc,
+            SearchModes::default(),
+            &r_res.matched_ids,
+            None,
+        )
+        .unwrap();
+        let re_full = execute_query_ids_with_lock(
+            &lock,
+            "re",
+            SortField::Name,
+            SortDir::Asc,
+            false,
+            SearchModes::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(re_narrowed.total_hits, re_full.total_hits);
+        assert_eq!(re_narrowed.matched_ids, re_full.matched_ids);
+
+        let rep_narrowed = execute_query_ids_narrowed(
+            &lock,
+            "rep",
+            SortField::Name,
+            SortDir::Asc,
+            SearchModes::default(),
+            &re_narrowed.matched_ids,
+            None,
+        )
+        .unwrap();
+        let rep_full = execute_query_ids_with_lock(
+            &lock,
+            "rep",
+            SortField::Name,
+            SortDir::Asc,
+            false,
+            SearchModes::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(rep_narrowed.total_hits, 2);
+        assert_eq!(rep_narrowed.matched_ids, rep_full.matched_ids);
     }
 }

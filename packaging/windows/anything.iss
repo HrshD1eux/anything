@@ -53,6 +53,7 @@ Type: filesandordirs; Name: "{autoprograms}\Anything"
 Source: "{#SourceDir}\target\release\anything.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\target\release\anything-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\target\release\anything-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\crates\anything-ui\locales\*.json"; DestDir: "{app}\locales"; Flags: ignoreversion
 Source: "{#SourceDir}\docs\favicon.ico"; DestDir: "{app}"; DestName: "anything.ico"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
