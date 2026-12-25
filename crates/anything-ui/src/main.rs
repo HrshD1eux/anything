@@ -67,6 +67,8 @@ enum TypeFilter {
 }
 
 impl TypeFilter {
+    const QUICK: [Self; 5] = [Self::All, Self::Folders, Self::Files, Self::Documents, Self::Images];
+
     const ALL: [TypeFilter; 9] = [
         TypeFilter::All,
         TypeFilter::Folders,
@@ -428,6 +430,7 @@ struct SearchApp {
     scroll_to_selected: bool,
 
     show_details_pane: bool,
+    search_menu_open: bool,
     show_status_dialog: bool,
     show_excludes_dialog: bool,
     show_bookmarks_dialog: bool,
@@ -596,7 +599,8 @@ impl SearchApp {
             selected_rows: BTreeSet::new(),
             hovered_row: None,
             scroll_to_selected: false,
-            show_details_pane: true,
+            show_details_pane: false,
+            search_menu_open: false,
             show_status_dialog: false,
             show_excludes_dialog: false,
             show_bookmarks_dialog: false,
@@ -1466,7 +1470,11 @@ impl SearchApp {
                 AppView::Duplicates => self.dispatch_duplicates(),
             }
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        // Let Escape dismiss the open menu before it clears the search.
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && !self.search_menu_open
+            && !ctx.is_context_menu_open()
+        {
             if self.rename_target.is_some()
                 || self.batch_rename.is_some()
                 || !self.delete_targets.is_empty()
@@ -1714,7 +1722,7 @@ impl SearchApp {
             ))
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
-                ui.set_width((frame_w - 20.0).max(100.0));
+                ui.set_width((frame_w - 24.0).max(100.0));
                 ui.horizontal(|ui| {
                     paint_search_icon(
                         ui,
@@ -1724,8 +1732,15 @@ impl SearchApp {
                             p.text_muted
                         },
                     );
-                    let clear_reserve = if self.query.is_empty() { 4.0 } else { 44.0 };
-                    let edit_w = ((frame_w - 44.0) - clear_reserve).max(60.0);
+                    let clear = self.tr("header.clear", "Clear").to_owned();
+                    let reserve = if self.query.is_empty() {
+                        0.0
+                    } else {
+                        let font = egui::FontId::proportional(11.5);
+                        ui.fonts(|fonts| fonts.layout_no_wrap(clear.clone(), font, p.text_muted).size().x)
+                            + ui.spacing().item_spacing.x
+                    };
+                    let edit_w = (ui.available_width() - reserve).max(60.0);
                     let search_hint = self
                         .tr(
                             "header.search_hint",
@@ -1756,7 +1771,7 @@ impl SearchApp {
                     if !self.query.is_empty() {
                         let clr = ui.add(
                             egui::Button::new(
-                                egui::RichText::new("Clear")
+                                egui::RichText::new(clear)
                                     .size(11.5)
                                     .color(p.text_muted),
                             )
@@ -1826,6 +1841,11 @@ impl SearchApp {
                     .stroke(Stroke::new(1.0, p.border_subtle)),
             )
             .show(ctx, |ui| {
+                if self.view == AppView::Search {
+                    self.render_search_toolbar(ui, ctx);
+                    return;
+                }
+
                 // Row 1: Responsive top bar (Nav | Search Input | Options Help Index)
                 let avail_w = ui.available_width();
                 if avail_w >= 760.0 {
@@ -1847,70 +1867,9 @@ impl SearchApp {
                     self.render_search_input(ui, full_w);
                 }
 
-                // Row 2: Search modes & workspace utilities (single wrapped row, no overlaps)
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-
-                    if self.view == AppView::Search {
-                        if ui
-                            .add(toggle_pill(self.tr("mode.case", "Case"), self.search_modes.match_case, p))
-                            .on_hover_text(self.tr("mode.case_tooltip", "Match Case (Ctrl+I)"))
-                            .clicked()
-                        {
-                            self.search_modes.match_case = !self.search_modes.match_case;
-                            self.select_single_row(Some(0));
-                            self.dispatch_fetch(0);
-                        }
-
-                        if ui
-                            .add(toggle_pill(self.tr("mode.path", "Path"), self.search_modes.match_path, p))
-                            .on_hover_text(self.tr("mode.path_tooltip", "Match full path as well as filename (Ctrl+U)"))
-                            .clicked()
-                        {
-                            self.search_modes.match_path = !self.search_modes.match_path;
-                            self.select_single_row(Some(0));
-                            self.dispatch_fetch(0);
-                        }
-
-                        if ui
-                            .add(toggle_pill(self.tr("mode.word", "Word"), self.search_modes.whole_word, p))
-                            .on_hover_text(self.tr("mode.word_tooltip", "Match Whole Word (Ctrl+B)"))
-                            .clicked()
-                        {
-                            self.search_modes.whole_word = !self.search_modes.whole_word;
-                            self.select_single_row(Some(0));
-                            self.dispatch_fetch(0);
-                        }
-
-                        if ui
-                            .add(toggle_pill(self.tr("mode.regex", "Regex"), self.search_modes.regex_mode, p))
-                            .on_hover_text(self.tr("mode.regex_tooltip", "Treat search as regular expression (Ctrl+R)"))
-                            .clicked()
-                        {
-                            self.search_modes.regex_mode = !self.search_modes.regex_mode;
-                            self.select_single_row(Some(0));
-                            self.dispatch_fetch(0);
-                        }
-
-                        if ui.add(toggle_pill(self.tr("mode.fuzzy", "Fuzzy"), self.fuzzy_mode, p)).clicked() {
-                            self.fuzzy_mode = !self.fuzzy_mode;
-                            self.select_single_row(Some(0));
-                            self.dispatch_fetch(0);
-                        }
-
-                        if ui
-                            .add(toggle_pill(self.tr("mode.details", "Details"), self.show_details_pane, p))
-                            .on_hover_text(self.tr("mode.details_tooltip", "Toggle Preview pane (Alt+P)"))
-                            .clicked()
-                        {
-                            self.show_details_pane = !self.show_details_pane;
-                            self.refresh_preview_if_needed();
-                        }
-
-                        ui.separator();
-                    }
-
                     let excl_label = if self.config.excludes_enabled {
                         format!("Excludes ({})", self.config.excludes.len())
                     } else {
@@ -1931,30 +1890,6 @@ impl SearchApp {
                         self.show_bookmarks_dialog = !self.show_bookmarks_dialog;
                     }
 
-                    if self.view == AppView::Search {
-                        let exp_btn = egui::Button::new(
-                            egui::RichText::new("Export").size(11.5).color(p.text_secondary),
-                        )
-                        .corner_radius(CornerRadius::same(6));
-                        if ui
-                            .add(exp_btn)
-                            .on_hover_text("Export results to CSV, EFU, TXT, M3U8, or JSON (Ctrl+S)")
-                            .clicked()
-                        {
-                            self.show_export_dialog = true;
-                        }
-                        if ui
-                            .add(toggle_pill("EFU", self.active_efu_path.is_some(), p))
-                            .on_hover_text("Open Everything .efu File List (Ctrl+O)")
-                            .clicked()
-                        {
-                            if self.active_efu_path.is_some() {
-                                self.dispatch_close_efu();
-                            } else {
-                                self.show_efu_dialog = true;
-                            }
-                        }
-                    }
 
                     if ui
                         .add(toggle_pill("Pin", self.config.always_on_top, p))
@@ -1980,166 +1915,338 @@ impl SearchApp {
                         self.set_theme(ctx, next_theme);
                     }
                 });
+            });
+    }
 
-                // Row 3: Quick type & custom filters (Search view only)
-                if self.view == AppView::Search {
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                        for filter in TypeFilter::ALL {
-                            let active =
-                                self.type_filter == filter && self.active_custom_filter.is_none();
-                            let flabel = self.tr(filter.label_key(), filter.label());
-                            let pill = egui::Button::new(
-                                egui::RichText::new(flabel)
-                                    .size(12.0)
-                                    .color(if active { p.accent_blue } else { p.text_secondary }),
-                            )
-                            .fill(if active { p.bg_pill_active } else { Color32::TRANSPARENT })
-                            .stroke(if active {
-                                Stroke::new(1.0, p.accent_blue)
-                            } else {
-                                Stroke::new(1.0, Color32::TRANSPARENT)
-                            })
-                            .corner_radius(CornerRadius::same(12));
-                            if ui.add(pill).clicked() {
-                                self.type_filter = filter;
-                                self.active_custom_filter = None;
-                                self.select_single_row(Some(0));
-                                self.dispatch_fetch(0);
-                            }
-                        }
+    fn render_search_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = self.pal;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+        ui.horizontal(|ui| {
+            self.render_nav_pills(ui);
+            if self.tabs.len() == 1
+                && ui
+                    .add(
+                        egui::Button::new(self.tr("tab.add", "+ Tab"))
+                            .stroke(Stroke::NONE)
+                            .fill(Color32::TRANSPARENT),
+                    )
+                    .on_hover_text(self.tr("tab.add_tooltip", "Open a new search tab (Ctrl+T)"))
+                    .clicked()
+            {
+                self.new_tab();
+            }
+            self.render_header_system_buttons(ui);
+        });
+        self.render_search_tabs(ui);
+        self.render_search_input(ui, ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            for filter in TypeFilter::QUICK {
+                let active = self.type_filter == filter && self.active_custom_filter.is_none();
+                let text = self.tr(filter.label_key(), filter.label());
+                let color = if active { p.accent_blue } else { p.text_secondary };
+                let tab =
+                    ui.add(egui::Button::new(egui::RichText::new(text).color(color)).stroke(Stroke::NONE));
+                if active {
+                    let rect = tab.rect.shrink2(Vec2::new(6.0, 0.0));
+                    ui.painter()
+                        .hline(rect.x_range(), rect.bottom(), Stroke::new(2.0_f32, color));
+                }
+                if tab.clicked() {
+                    self.select_filter(filter, None);
+                }
+            }
 
-                        // User-customizable filter pills (Excel, Word, PDF, Corel, or anything added)
-                        let custom_len = self.config.custom_filters.len();
-                        for idx in 0..custom_len {
-                            let cf_name = self.config.custom_filters[idx].name.clone();
-                            let cf_query = self.config.custom_filters[idx].query.clone();
-                            let active = self.active_custom_filter == Some(idx);
-                            let pill = egui::Button::new(
-                                egui::RichText::new(&cf_name)
-                                    .size(12.0)
-                                    .color(if active { p.accent_blue } else { p.text_secondary }),
-                            )
-                            .fill(if active { p.bg_pill_active } else { Color32::TRANSPARENT })
-                            .stroke(if active {
-                                Stroke::new(1.0, p.accent_blue)
-                            } else {
-                                Stroke::new(1.0, p.border_subtle)
-                            })
-                            .corner_radius(CornerRadius::same(12));
-                            if ui.add(pill).on_hover_text(&cf_query).clicked() {
-                                if active {
-                                    self.active_custom_filter = None;
-                                } else {
-                                    self.active_custom_filter = Some(idx);
-                                    self.type_filter = TypeFilter::All;
-                                }
-                                self.select_single_row(Some(0));
-                                self.dispatch_fetch(0);
-                            }
-                        }
+            if ui.available_width() < 248.0 {
+                ui.end_row();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let tools = self.tr("header.tools", "Tools").to_owned();
+                toolbar_menu(ui, &tools, false, p, |ui| self.search_tools_menu(ui, ctx));
+                if ui
+                    .add(
+                        egui::Button::new(self.tr("mode.details", "Details"))
+                            .selected(self.show_details_pane)
+                            .stroke(Stroke::NONE),
+                    )
+                    .on_hover_text(self.tr("mode.details_tooltip", "Toggle Preview pane (Alt+P)"))
+                    .clicked()
+                {
+                    self.show_details_pane = !self.show_details_pane;
+                    self.refresh_preview_if_needed();
+                }
+                let extra_type =
+                    self.active_custom_filter.is_some() || !TypeFilter::QUICK.contains(&self.type_filter);
+                let modes = self.search_modes;
+                let count = [
+                    extra_type,
+                    self.fuzzy_mode,
+                    modes.match_case,
+                    modes.match_path,
+                    modes.whole_word,
+                    modes.regex_mode,
+                ]
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+                let mut title = self.tr("header.filter", "Filter").to_owned();
+                if count > 0 {
+                    title.push_str(&format!(" ({count})"));
+                }
+                toolbar_menu(ui, &title, count > 0, p, |ui| self.search_filter_menu(ui));
+                // In egui 0.31 the menu response only carries a value on close.
+                self.search_menu_open = egui::menu::BarState::load(ctx, ui.id()).is_some();
+            });
+        });
+    }
 
-                        let add_filter_btn = egui::Button::new(
-                            egui::RichText::new("+ Custom")
-                                .size(11.5)
-                                .color(p.accent_blue),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, p.border_subtle))
-                        .corner_radius(CornerRadius::same(12));
-                        if ui
-                            .add(add_filter_btn)
-                            .on_hover_text("Add or edit custom filters (Excel, Word, Invoices, etc.)")
-                            .clicked()
-                        {
-                            self.show_custom_filters_dialog = true;
-                        }
+    fn select_filter(&mut self, filter: TypeFilter, custom: Option<usize>) {
+        self.type_filter = filter;
+        self.active_custom_filter = custom;
+        self.select_single_row(Some(0));
+        self.dispatch_fetch(0);
+    }
 
-                        let add_tab_btn = egui::Button::new(
-                            egui::RichText::new("+ Tab")
-                                .size(11.5)
-                                .color(p.text_secondary),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, p.border_subtle))
-                        .corner_radius(CornerRadius::same(12));
-                        if ui
-                            .add(add_tab_btn)
-                            .on_hover_text("Open a new search tab (Ctrl+T)")
-                            .clicked()
-                        {
-                            self.new_tab();
-                        }
-                    });
-
-                    if self.tabs.len() > 1 {
-                        self.save_active_tab_state();
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            let mut switch_idx = None;
-                            let mut close_idx = None;
-                            let mut open_new = false;
-                            for i in 0..self.tabs.len() {
-                                let is_cur = i == self.active_tab;
-                                let raw_q = self.tabs[i].query.trim();
-                                let lbl = if raw_q.is_empty() {
-                                    format!("Tab {}", i + 1)
-                                } else {
-                                    let short: String = raw_q.chars().take(18).collect();
-                                    if raw_q.chars().count() > 18 {
-                                        format!("{short}...")
-                                    } else {
-                                        short
-                                    }
-                                };
-                                egui::Frame::NONE
-                                    .fill(if is_cur { p.bg_pill_active } else { p.bg_surface })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if is_cur { p.accent_blue } else { p.border_subtle },
-                                    ))
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(egui::Margin::symmetric(7, 2))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            let t_btn = egui::Button::new(
-                                                egui::RichText::new(&lbl).size(11.5).color(if is_cur {
-                                                    p.accent_blue
-                                                } else {
-                                                    p.text_secondary
-                                                }),
-                                            )
-                                            .frame(false);
-                                            if ui.add(t_btn).clicked() {
-                                                switch_idx = Some(i);
-                                            }
-                                            let x_btn = egui::Button::new(
-                                                egui::RichText::new("x").size(10.5).color(p.text_muted),
-                                            )
-                                            .frame(false);
-                                            if ui.add(x_btn).on_hover_text("Close tab (Ctrl+W)").clicked() {
-                                                close_idx = Some(i);
-                                            }
-                                        });
-                                    });
-                            }
-                            if ui.small_button("+").on_hover_text("New tab (Ctrl+T)").clicked() {
-                                open_new = true;
-                            }
-                            if let Some(ci) = close_idx {
-                                self.close_tab(ci);
-                            } else if let Some(si) = switch_idx {
-                                self.switch_to_tab(si);
-                            } else if open_new {
-                                self.new_tab();
-                            }
-                        });
+    fn search_filter_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        ui.set_width(254.0);
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
+        ui.label(
+            egui::RichText::new(self.tr("header.more_types", "More file types"))
+                .small()
+                .color(p.text_muted),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for filter in TypeFilter::ALL {
+                if TypeFilter::QUICK.contains(&filter) {
+                    continue;
+                }
+                let active = self.type_filter == filter && self.active_custom_filter.is_none();
+                if ui
+                    .selectable_label(active, self.tr(filter.label_key(), filter.label()))
+                    .clicked()
+                {
+                    self.select_filter(if active { TypeFilter::All } else { filter }, None);
+                    ui.close_menu();
+                }
+            }
+        });
+        egui::ScrollArea::vertical().max_height(86.0).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..self.config.custom_filters.len() {
+                    let cf = &self.config.custom_filters[i];
+                    let active = self.active_custom_filter == Some(i);
+                    if ui
+                        .selectable_label(active, &cf.name)
+                        .on_hover_text(&cf.query)
+                        .clicked()
+                    {
+                        self.select_filter(TypeFilter::All, (!active).then_some(i));
+                        ui.close_menu();
                     }
                 }
+                if ui
+                    .button(self.tr("filter.custom_add", "+ Custom"))
+                    .on_hover_text(self.tr("filter.custom_add_tooltip", "Add or edit custom filters"))
+                    .clicked()
+                {
+                    self.show_custom_filters_dialog = true;
+                    ui.close_menu();
+                }
             });
+        });
+        ui.separator();
+        let old = (self.search_modes, self.fuzzy_mode);
+        let locale = &self.locale;
+        egui::Grid::new("search_modes")
+            .num_columns(2)
+            .spacing([18.0, 5.0])
+            .show(ui, |ui| {
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_input);
+                ui.checkbox(&mut self.search_modes.match_case, locale.tr("mode.case", "Case"))
+                    .on_hover_text(locale.tr("mode.case_tooltip", "Match Case (Ctrl+I)"));
+                ui.checkbox(&mut self.search_modes.match_path, locale.tr("mode.path", "Path"))
+                    .on_hover_text(locale.tr("mode.path_tooltip", "Match full path (Ctrl+U)"));
+                ui.end_row();
+                ui.checkbox(&mut self.search_modes.whole_word, locale.tr("mode.word", "Word"))
+                    .on_hover_text(locale.tr("mode.word_tooltip", "Match Whole Word (Ctrl+B)"));
+                ui.checkbox(
+                    &mut self.search_modes.regex_mode,
+                    locale.tr("mode.regex", "Regex"),
+                )
+                .on_hover_text(locale.tr("mode.regex_tooltip", "Regular expression (Ctrl+R)"));
+                ui.end_row();
+                ui.checkbox(&mut self.fuzzy_mode, locale.tr("mode.fuzzy", "Fuzzy"));
+            });
+        if old != (self.search_modes, self.fuzzy_mode) {
+            self.select_single_row(Some(0));
+            self.dispatch_fetch(0);
+        }
+        ui.separator();
+        let excludes = if self.config.excludes_enabled {
+            self.tr_fmt(
+                "mode.excludes",
+                "Excludes ({count})",
+                &[("count", &self.config.excludes.len().to_string())],
+            )
+        } else {
+            self.tr("mode.excludes_off", "Excludes (Off)").into()
+        };
+        if ui.button(excludes).clicked() {
+            self.show_excludes_dialog = true;
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(
+                self.has_active_narrowing(),
+                egui::Button::new(self.tr("banner.reset_filters", "Reset Active Filters")),
+            )
+            .clicked()
+        {
+            self.reset_active_filters();
+            ui.close_menu();
+        }
+    }
+
+    fn search_tools_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.set_min_width(200.0);
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
+        if ui
+            .add(egui::Button::new(self.tr("mode.bookmarks", "Bookmarks")).shortcut_text("Ctrl+Shift+B"))
+            .on_hover_text(self.tr("mode.bookmarks_tooltip", "Saved search bookmarks"))
+            .clicked()
+        {
+            self.show_bookmarks_dialog = true;
+            ui.close_menu();
+        }
+        if ui
+            .add(egui::Button::new(self.tr("mode.export", "Export")).shortcut_text("Ctrl+S"))
+            .on_hover_text(self.tr("mode.export_tooltip", "Export results"))
+            .clicked()
+        {
+            self.show_export_dialog = true;
+            ui.close_menu();
+        }
+        if self.active_efu_path.is_some() {
+            if ui
+                .button(self.tr("dialog.efu.close", "Close Active File List"))
+                .clicked()
+            {
+                self.dispatch_close_efu();
+                ui.close_menu();
+            }
+        } else if ui
+            .add(
+                egui::Button::new(self.tr("dialog.efu.title", "Open File List (.efu)"))
+                    .shortcut_text("Ctrl+O"),
+            )
+            .clicked()
+        {
+            self.show_efu_dialog = true;
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .selectable_label(
+                self.config.always_on_top,
+                self.tr("mode.pin_tooltip", "Keep window always on top"),
+            )
+            .clicked()
+        {
+            self.set_always_on_top(ctx, !self.config.always_on_top);
+            ui.close_menu();
+        }
+        let theme = self.tr_fmt(
+            "mode.theme",
+            "Theme: {name}",
+            &[("name", self.config.theme.label())],
+        );
+        if ui.button(theme).clicked() {
+            let next = match self.config.theme {
+                ThemeKind::Light => ThemeKind::Dark,
+                ThemeKind::Dark => ThemeKind::Classic,
+                ThemeKind::Classic => ThemeKind::Light,
+            };
+            self.set_theme(ctx, next);
+            ui.close_menu();
+        }
+    }
+
+    fn render_search_tabs(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        if self.tabs.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                let mut switch_idx = None;
+                let mut close_idx = None;
+                let mut open_new = false;
+                for i in 0..self.tabs.len() {
+                    let is_cur = i == self.active_tab;
+                    let raw_q = if is_cur { &self.query } else { &self.tabs[i].query }.trim();
+                    let lbl = if raw_q.is_empty() {
+                        self.tr_fmt("tab.default_name", "Tab {num}", &[("num", &(i + 1).to_string())])
+                    } else {
+                        let short: String = raw_q.chars().take(18).collect();
+                        if raw_q.chars().count() > 18 {
+                            format!("{short}...")
+                        } else {
+                            short
+                        }
+                    };
+                    egui::Frame::NONE
+                        .fill(if is_cur { p.bg_pill_active } else { p.bg_surface })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if is_cur { p.accent_blue } else { p.border_subtle },
+                        ))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(7, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let t_btn = egui::Button::new(
+                                    egui::RichText::new(&lbl).size(11.5).color(if is_cur {
+                                        p.accent_blue
+                                    } else {
+                                        p.text_secondary
+                                    }),
+                                )
+                                .frame(false);
+                                if ui.add(t_btn).clicked() {
+                                    switch_idx = Some(i);
+                                }
+                                let x_btn = egui::Button::new(
+                                    egui::RichText::new("×").size(13.0).color(p.text_muted),
+                                )
+                                .frame(false);
+                                if ui
+                                    .add(x_btn)
+                                    .on_hover_text(self.tr("tab.close_tooltip", "Close tab (Ctrl+W)"))
+                                    .clicked()
+                                {
+                                    close_idx = Some(i);
+                                }
+                            });
+                        });
+                }
+                if ui
+                    .small_button("+")
+                    .on_hover_text(self.tr("tab.new_tooltip", "New tab (Ctrl+T)"))
+                    .clicked()
+                {
+                    open_new = true;
+                }
+                if let Some(ci) = close_idx {
+                    self.close_tab(ci);
+                } else if let Some(si) = switch_idx {
+                    self.switch_to_tab(si);
+                } else if open_new {
+                    self.new_tab();
+                }
+            });
+        }
     }
 
     fn render_status_bar(&mut self, ctx: &egui::Context) {
@@ -2543,20 +2650,39 @@ impl SearchApp {
             });
             return;
         }
+        // A narrow pane should still expose every column enabled from the header menu.
+        egui::ScrollArea::horizontal()
+            .auto_shrink([false, false])
+            .drag_to_scroll(false)
+            .show(ui, |ui| self.render_result_rows(ui));
+    }
+
+    fn render_result_rows(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        // Selectable labels would capture clicks and drags before the row receives them.
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.visuals_mut().widgets.noninteractive.bg_stroke = Stroke::NONE;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         let show_ext = self.config.show_ext_col;
         let show_attr = self.config.show_attr_col;
         let show_pathlen = self.config.show_pathlen_col;
         let show_size = self.config.show_size_col;
         let show_mod = self.config.show_mod_col;
-        let avail_w = ui.available_width();
+        let avail_w = ui.available_width() - ui.spacing().scroll.allocated_width();
+        let width_id = ui.id().with("result_viewport_width");
+        let resized = ui.data_mut(|data| {
+            let old = data.get_temp::<f32>(width_id);
+            data.insert_temp(width_id, avail_w);
+            old != Some(avail_w)
+        });
         let ext_w = if show_ext { 64.0 } else { 0.0 };
         let attr_w = if show_attr { 54.0 } else { 0.0 };
         let pathlen_w = if show_pathlen { 68.0 } else { 0.0 };
         let size_w = if show_size { 92.0 } else { 0.0 };
         let mod_w = if show_mod { 138.0 } else { 0.0 };
-        let rem = (avail_w - ext_w - attr_w - pathlen_w - size_w - mod_w - 28.0).max(220.0);
-        let name_w = (rem * 0.38).max(140.0);
-        let path_w = (rem - name_w).max(140.0);
+        let rem = (avail_w - ext_w - attr_w - pathlen_w - size_w - mod_w - 1.0).max(240.0);
+        let name_w = (rem * 0.42).max(120.0);
+        let path_w = (rem - name_w).max(120.0);
 
         let table_ctx = ui.ctx().clone();
         let scroll_target = if self.scroll_to_selected {
@@ -2589,6 +2715,10 @@ impl SearchApp {
             table = table.column(Column::initial(mod_w).at_least(115.0).clip(true));
         }
 
+        // Keep manual column widths during searches and refit on viewport changes.
+        if resized {
+            table.reset();
+        }
         if let Some(target_row) = scroll_target {
             table = table.scroll_to_row(target_row, None);
         }
@@ -2658,7 +2788,7 @@ impl SearchApp {
                             label.to_string()
                         };
                         ui.with_layout(layout, |ui| {
-                            ui.add_space(8.0);
+                            ui.add_space(if field_opt == Some(IpcSortField::Name) { 14.0 } else { 8.0 });
                             let is_active = field_opt.is_some_and(|f| self.sort_field == f);
                             ui.add(
                                 egui::Label::new(
@@ -2674,6 +2804,7 @@ impl SearchApp {
                                 .sense(egui::Sense::hover()),
                             );
                             if is_active {
+                            ui.add_space(5.0);
                                 paint_sort_chevron(
                                     ui,
                                     self.sort_dir == IpcSortDir::Asc,
@@ -2687,6 +2818,7 @@ impl SearchApp {
                             }
                         }
                         hdr_resp.context_menu(|ui| {
+                            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_input);
                             ui.label(egui::RichText::new("Visible Columns").strong().size(11.5));
                             ui.separator();
                             let mut save_cols = false;
@@ -2785,8 +2917,9 @@ impl SearchApp {
                             );
                             ui.painter().rect_filled(accent_bar, CornerRadius::ZERO, p.accent_blue);
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(14.0);
                         paint_typed_entry_icon(ui, &r.name, r.is_dir);
+                        ui.add_space(7.0);
                         let job = build_highlighted_job(&r.name, &r.highlight_spans, p);
                         ui.add(
                             egui::Label::new(job)
@@ -2806,6 +2939,7 @@ impl SearchApp {
                         };
                         row_ui.col(|ui| {
                             ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
+                            ui.add_space(8.0);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(ext_str)
@@ -2820,15 +2954,18 @@ impl SearchApp {
 
                     row_ui.col(|ui| {
                         ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&r.parent_path)
-                                    .size(12.5)
-                                    .color(p.text_secondary),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::hover()),
-                        );
+                        ui.add_space(8.0);
+                        let font = egui::FontId::proportional(12.5);
+                        let width = ui.available_width() - 8.0;
+                        let path = ui.fonts(|fonts| {
+                            compact_path(&r.parent_path, width, |ch| fonts.glyph_width(&font, ch))
+                        });
+                        let shortened = path != r.parent_path;
+                        let text = egui::RichText::new(path).font(font).color(p.text_secondary);
+                        let response = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::hover()));
+                        if shortened {
+                            response.on_hover_text(&r.parent_path);
+                        }
                     });
 
                     if show_attr {
@@ -2840,6 +2977,7 @@ impl SearchApp {
                         );
                         row_ui.col(|ui| {
                             ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, row_bg);
+                            ui.add_space(8.0);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(attr_str)
@@ -4799,6 +4937,7 @@ impl eframe::App for SearchApp {
 
         self.drain_results();
         self.handle_shortcuts(ctx);
+        self.search_menu_open = false;
 
         self.render_top_header(ctx);
         self.render_status_bar(ctx);
@@ -4814,6 +4953,88 @@ impl eframe::App for SearchApp {
             });
 
         self.render_dialogs(ctx);
+    }
+}
+
+/// Draw the disclosure arrow without depending on a particular system font.
+fn toolbar_menu(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    p: ThemePalette,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let color = if active { p.accent_blue } else { p.text_secondary };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let width = galley.size().x + 32.0;
+    let button = egui::Button::new("")
+        .min_size(Vec2::new(width, ui.spacing().interact_size.y))
+        .selected(active)
+        .stroke(Stroke::NONE);
+    let menu = egui::menu::menu_custom_button(ui, button, contents);
+    let r = &menu.response;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    ui.painter().galley(
+        r.rect.left_center() + Vec2::new(8.0, -galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    let center = r.rect.right_center() - Vec2::new(11.0, 0.0);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            center + Vec2::new(-3.5, -1.5),
+            center + Vec2::new(0.0, 2.0),
+            center + Vec2::new(3.5, -1.5),
+        ],
+        Stroke::new(1.2_f32, color),
+    ));
+}
+
+/// Keep the drive and as many complete trailing folders as fit. A very long
+/// final component is shortened at a Unicode character boundary.
+fn compact_path(path: &str, width: f32, glyph_width: impl Fn(char) -> f32) -> std::borrow::Cow<'_, str> {
+    let Some(first) = path.find(['/', '\\']) else {
+        return path.into();
+    };
+    let root = &path[..=first];
+    let mut remaining = width - root.chars().map(&glyph_width).sum::<f32>();
+    let ellipsis = glyph_width('…');
+    let mut tail = path.len();
+    let mut folder = None;
+    for (offset, ch) in path.char_indices().rev() {
+        if offset <= first {
+            break;
+        }
+        remaining -= glyph_width(ch);
+        if remaining < 0.0 {
+            let suffix = &path[folder.unwrap_or(tail)..];
+            return format!("{root}…{suffix}").into();
+        }
+        if remaining >= ellipsis {
+            tail = offset;
+            if matches!(ch, '/' | '\\') && offset + 1 < path.len() {
+                folder = Some(offset);
+            }
+        }
+    }
+    path.into()
+}
+
+#[cfg(test)]
+mod search_table_tests {
+    use super::compact_path;
+
+    #[test]
+    fn compact_paths_preserve_the_root_and_nearest_directories() {
+        let compact = |s, n| compact_path(s, n, |_| 1.0);
+        assert_eq!(compact(r"D:\src\ui", 9.0), r"D:\src\ui");
+        assert_eq!(compact(r"D:\projects\src\ui", 11.0), r"D:\…\src\ui");
+        assert_eq!(compact("/home/user/project", 10.0), "/…/project");
+        assert_eq!(
+            compact("C:\\parent\\\u{65e5}\u{672c}\u{8a9e}", 6.0),
+            "C:\\…\u{672c}\u{8a9e}"
+        );
     }
 }
 

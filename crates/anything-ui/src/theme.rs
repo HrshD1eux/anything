@@ -43,7 +43,7 @@ impl ThemePalette {
                 bg_selected: Color32::from_rgb(229, 241, 251),
                 bg_pill_track: Color32::from_rgb(233, 236, 240),
                 bg_pill_active: Color32::from_rgb(232, 242, 252),
-                bg_match_pill: Color32::from_rgb(254, 240, 138),
+                bg_match_pill: Color32::from_rgb(195, 223, 255),
                 bg_bar_track: Color32::from_rgb(238, 242, 246),
                 bg_bar_fill: Color32::from_rgb(59, 130, 246),
                 border_subtle: Color32::from_rgb(226, 232, 240),
@@ -67,7 +67,7 @@ impl ThemePalette {
                 bg_selected: Color32::from_rgb(28, 52, 84),
                 bg_pill_track: Color32::from_rgb(36, 37, 42),
                 bg_pill_active: Color32::from_rgb(25, 55, 92),
-                bg_match_pill: Color32::from_rgb(113, 63, 18),
+                bg_match_pill: Color32::from_rgb(39, 79, 131),
                 bg_bar_track: Color32::from_rgb(39, 39, 46),
                 bg_bar_fill: Color32::from_rgb(56, 189, 248),
                 border_subtle: Color32::from_rgb(45, 47, 56),
@@ -91,7 +91,7 @@ impl ThemePalette {
                 bg_selected: Color32::from_rgb(204, 232, 255),
                 bg_pill_track: Color32::from_rgb(225, 225, 225),
                 bg_pill_active: Color32::from_rgb(204, 232, 255),
-                bg_match_pill: Color32::from_rgb(255, 242, 166),
+                bg_match_pill: Color32::from_rgb(188, 221, 255),
                 bg_bar_track: Color32::from_rgb(230, 230, 230),
                 bg_bar_fill: Color32::from_rgb(0, 120, 215),
                 border_subtle: Color32::from_rgb(217, 217, 217),
@@ -166,7 +166,10 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// Hot-swaps the active `egui::Visuals` palette at runtime with zero restart required.
 pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> ThemePalette {
     let p = ThemePalette::for_kind(kind);
-    let mut style = (*ctx.style()).clone();
+    // Keep menu popups in the same theme as the toolbar, even when the OS theme differs.
+    let theme = if p.dark { egui::Theme::Dark } else { egui::Theme::Light };
+    ctx.set_theme(theme);
+    let mut style = (*ctx.style_of(theme)).clone();
     let mut v = if p.dark {
         egui::Visuals::dark()
     } else {
@@ -216,6 +219,6 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> ThemePalette {
         ..Default::default()
     };
 
-    ctx.set_style(style);
+    ctx.set_style_of(theme, style);
     p
 }
