@@ -174,6 +174,7 @@
         <a href="#syntax">Query Syntax</a>
         <a href="translate.html">Translate</a>
         <a href="#faq">FAQ</a>
+        <a href="#contributors">Contributors</a>
         <button type="button" class="nav-dl" data-open-dl>Download</button>
         <a href="https://github.com/HrshD1eux/anything" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -443,6 +444,64 @@ cargo test --workspace</code></pre>
             <h3>What query filters and HTTP options are built in?</h3>
             <p>Anything supports booleans (<code class="mono">|</code>, <code class="mono">!</code>, <code class="mono">(...)</code>), <code class="mono">ext:</code>, <code class="mono">size:</code>, <code class="mono">dm:</code>, <code class="mono">path:</code>, <code class="mono">width:</code>/<code class="mono">height:</code>, <code class="mono">empty:</code>, <code class="mono">childcount:</code>, <code class="mono">depth:</code>, <code class="mono">attrib:</code>, <code class="mono">fuzzy:</code>, <code class="mono">regex:</code>, lock-free UTF-8/UTF-16 <code class="mono">content:</code>, plus an opt-in loopback-hardened <code class="mono">--http</code> JSON API.</p>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="contributors">
+      <div class="container">
+        <h2>Contributors &amp; Thanks</h2>
+        <p class="section-desc">
+          Ranked contributors across core engineering, UI improvements, multi-drive benchmarks, and 16 bundled UI translations.
+        </p>
+        <div class="contrib-grid">
+          <article class="contrib-card">
+            <img class="contrib-avatar" src="https://avatars.githubusercontent.com/u/157795651?s=104&amp;v=4" alt="HrshD1eux GitHub avatar" width="52" height="52" loading="lazy">
+            <div class="contrib-body">
+              <div class="contrib-head">
+                <div>
+                  <a class="contrib-name" href="https://github.com/HrshD1eux" target="_blank" rel="noopener">HrshD1eux</a>
+                  <span class="contrib-handle">@HrshD1eux</span>
+                </div>
+                <span class="contrib-rank contrib-rank-top">#1 · Lead Maintainer</span>
+              </div>
+              <div class="contrib-stats">21 direct commits · Release &amp; CI maintainer</div>
+              <p class="contrib-desc">
+                Creator and architect of the <code class="mono">$MFT</code> / USN / <code class="mono">FSEvents</code> / <code class="mono">inotify</code> engine, query &amp; duplicate pipelines, desktop UI/CLI, cross-OS packaging, and initial 15 community locales.
+              </p>
+            </div>
+          </article>
+
+          <article class="contrib-card">
+            <img class="contrib-avatar" src="https://avatars.githubusercontent.com/u/24770174?s=104&amp;v=4" alt="sch401 GitHub avatar" width="52" height="52" loading="lazy">
+            <div class="contrib-body">
+              <div class="contrib-head">
+                <div>
+                  <a class="contrib-name" href="https://github.com/sch401" target="_blank" rel="noopener">Chao Song</a>
+                  <span class="contrib-handle">@sch401</span>
+                </div>
+                <span class="contrib-rank contrib-rank-top">#2 · Top Community Contributor</span>
+              </div>
+              <div class="contrib-stats">
+                <a href="https://github.com/HrshD1eux/anything/pull/4" target="_blank" rel="noopener">PR #4 merged</a> ·
+                <a href="https://github.com/HrshD1eux/anything/issues/1" target="_blank" rel="noopener">#1</a>,
+                <a href="https://github.com/HrshD1eux/anything/issues/2" target="_blank" rel="noopener">#2</a>,
+                <a href="https://github.com/HrshD1eux/anything/issues/3" target="_blank" rel="noopener">#3</a>
+              </div>
+              <p class="contrib-desc">
+                Designed the compact two-row search toolbar and end-preserving path clipping (<a href="https://github.com/HrshD1eux/anything/pull/4" target="_blank" rel="noopener">PR #4</a>), reported the CJK UTF-8 panic (<a href="https://github.com/HrshD1eux/anything/issues/1" target="_blank" rel="noopener">#1</a>), and supplied multi-drive latency benchmarks driving <code class="mono">CachedExcludeMask</code>, <code class="mono">empty_query_cache</code>, and prefix narrowing (<a href="https://github.com/HrshD1eux/anything/issues/2" target="_blank" rel="noopener">#2</a>).
+              </p>
+            </div>
+          </article>
+        </div>
+
+        <div class="contrib-cta">
+          <span>Want to help build or localize Anything across 16+ languages?</span>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;">
+            <a class="btn btn-sm" href="https://github.com/HrshD1eux/anything/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing Guide</a>
+            <a class="btn btn-sm" href="translate.html">Translate UI (16 Languages)</a>
+            <a class="btn btn-sm" href="https://hosted.weblate.org/engage/anything/" target="_blank" rel="noopener">Hosted Weblate</a>
+          </div>
         </div>
       </div>
     </section>
