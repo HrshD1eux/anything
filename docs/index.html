@@ -580,12 +580,14 @@ cargo test --workspace</code></pre>
           ]
         },
         macos: {
-          label: 'macOS (Apple Silicon)',
+          label: 'macOS (Apple Silicon & Intel)',
           files: [
-            { title: 'macOS Disk Image (.dmg)', sub: 'Drag Anything.app to Applications', url: `${base}/Anything-${ver}-macos-arm64.dmg`, name: `Anything-${ver}-macos-arm64.dmg` },
-            { title: 'macOS Installer (.pkg)', sub: 'Installs Anything.app + CLI & service binaries', url: `${base}/Anything-${ver}-macos-arm64.pkg`, name: `Anything-${ver}-macos-arm64.pkg` },
-            { title: 'macOS Portable (.tar.gz)', sub: 'Standalone binaries + app bundle', url: `${base}/Anything-${ver}-macos-arm64-portable.tar.gz`, name: `Anything-${ver}-macos-arm64-portable.tar.gz` },
-            { title: 'macOS Portable (.zip)', sub: 'ZIP archive for Finder extraction', url: `${base}/Anything-${ver}-macos-arm64-portable.zip`, name: `Anything-${ver}-macos-arm64-portable.zip` }
+            { title: 'macOS Apple Silicon (.dmg)', sub: 'Drag Anything.app to Applications (M1–M4)', url: `${base}/Anything-${ver}-macos-arm64.dmg`, name: `Anything-${ver}-macos-arm64.dmg` },
+            { title: 'macOS Intel x86_64 (.dmg)', sub: 'Drag Anything.app to Applications (Intel Mac)', url: `${base}/Anything-${ver}-macos-x86_64.dmg`, name: `Anything-${ver}-macos-x86_64.dmg` },
+            { title: 'macOS Apple Silicon Installer (.pkg)', sub: 'Installs Anything.app + CLI & service binaries', url: `${base}/Anything-${ver}-macos-arm64.pkg`, name: `Anything-${ver}-macos-arm64.pkg` },
+            { title: 'macOS Intel Installer (.pkg)', sub: 'Installs Anything.app + CLI & service (Intel)', url: `${base}/Anything-${ver}-macos-x86_64.pkg`, name: `Anything-${ver}-macos-x86_64.pkg` },
+            { title: 'macOS Portable (.tar.gz)', sub: 'Standalone binaries + Apple Silicon app bundle', url: `${base}/Anything-${ver}-macos-arm64-portable.tar.gz`, name: `Anything-${ver}-macos-arm64-portable.tar.gz` },
+            { title: 'macOS Intel Portable (.tar.gz)', sub: 'Standalone binaries + Intel app bundle', url: `${base}/Anything-${ver}-macos-x86_64-portable.tar.gz`, name: `Anything-${ver}-macos-x86_64-portable.tar.gz` }
           ],
           cli: [
             { label: 'Homebrew Cask (Free tap in this repo)', cmd: 'brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything' },
@@ -593,10 +595,12 @@ cargo test --workspace</code></pre>
           ]
         },
         linux: {
-          label: 'Linux (x86_64)',
+          label: 'Linux (x86_64 & ARM64)',
           files: [
-            { title: 'Debian / Ubuntu (.deb)', sub: 'Includes .desktop entry, icon & optional disabled systemd user unit', url: `${base}/anything_${ver}_amd64.deb`, name: `anything_${ver}_amd64.deb` },
-            { title: 'Linux Portable (.tar.gz)', sub: 'Works on any distro · standalone verified archive', url: `${base}/anything-${ver}-linux-x86_64.tar.gz`, name: `anything-${ver}-linux-x86_64.tar.gz` }
+            { title: 'Debian / Ubuntu x86_64 (.deb)', sub: 'Includes .desktop entry, icon & optional systemd user unit', url: `${base}/anything_${ver}_amd64.deb`, name: `anything_${ver}_amd64.deb` },
+            { title: 'Debian / Ubuntu ARM64 (.deb)', sub: 'Native aarch64 package (Raspberry Pi / ARM servers)', url: `${base}/anything_${ver}_arm64.deb`, name: `anything_${ver}_arm64.deb` },
+            { title: 'Linux x86_64 Portable (.tar.gz)', sub: 'Works on any x64 distro · standalone verified archive', url: `${base}/anything-${ver}-linux-x86_64.tar.gz`, name: `anything-${ver}-linux-x86_64.tar.gz` },
+            { title: 'Linux ARM64 Portable (.tar.gz)', sub: 'Works on any aarch64 distro · standalone archive', url: `${base}/anything-${ver}-linux-aarch64.tar.gz`, name: `anything-${ver}-linux-aarch64.tar.gz` }
           ],
           cli: [
             { label: 'Cargo (Compile from Git)', cmd: 'cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli' }

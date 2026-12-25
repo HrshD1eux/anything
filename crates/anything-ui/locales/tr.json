@@ -56,7 +56,7 @@
   "table.col.ext": "Uzantı",
   "table.col.path": "Yol",
   "table.col.attr": "Öznitelik",
-  "table.col.path_len": "Yol Uz.",
+  "table.col.path_len": "Yol Uzunluğu",
   "table.col.size": "Boyut",
   "table.col.size_with_unit": "Boyut ({unit})",
   "table.col.modified": "Değiştirilme",

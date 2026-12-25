@@ -134,6 +134,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     #[cfg(windows)]
     {
         append_proportional("segoe", r"C:\Windows\Fonts\segoeui.ttf", true);
+        append_proportional("arabic_tahoma", r"C:\Windows\Fonts\tahoma.ttf", false);
         append_proportional("cjk_zh", r"C:\Windows\Fonts\msyh.ttc", false);
         append_proportional("cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", false);
         append_proportional("cjk_ko", r"C:\Windows\Fonts\malgun.ttf", false);
@@ -142,11 +143,13 @@ pub fn install_fonts(ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
     {
         append_proportional("sf_sys", "/System/Library/Fonts/SFNS.ttf", true);
+        append_proportional("arabic_geeza", "/System/Library/Fonts/GeezaPro.ttc", false);
         append_proportional("cjk_zh", "/System/Library/Fonts/PingFang.ttc", false);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         append_proportional("noto_sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", false);
+        append_proportional("noto_arabic", "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", false);
         append_proportional("noto_cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false);
     }
 
@@ -221,4 +224,13 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> ThemePalette {
 
     ctx.set_style_of(theme, style);
     p
+}
+
+#[inline]
+pub fn row_layout(rtl: bool) -> egui::Layout {
+    if rtl {
+        egui::Layout::right_to_left(egui::Align::Center)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Center)
+    }
 }

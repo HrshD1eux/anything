@@ -7,20 +7,33 @@ if [ -z "$VERSION" ]; then
 fi
 
 APP_ID="${APP_ID:-com.hrshd1eux.anything}"
-ARCH="$(uname -m)"
+RUST_TARGET="${RUST_TARGET:-}"
 DIST_DIR="${DIST_DIR:-dist}"
 mkdir -p "$DIST_DIR"
 
-cargo build --release --workspace
+if [ -n "$RUST_TARGET" ]; then
+  rustup target add "$RUST_TARGET" >/dev/null 2>&1 || true
+  cargo build --release --workspace --target "$RUST_TARGET"
+  BIN_DIR="target/${RUST_TARGET}/release"
+  case "$RUST_TARGET" in
+    x86_64-*) ARCH="x86_64" ;;
+    aarch64-*) ARCH="arm64" ;;
+    *) ARCH="$(uname -m)" ;;
+  esac
+else
+  cargo build --release --workspace
+  BIN_DIR="target/release"
+  ARCH="$(uname -m)"
+fi
 
-STAGE_DIR="$DIST_DIR/macos-stage"
+STAGE_DIR="$DIST_DIR/macos-stage-${ARCH}"
 rm -rf "$STAGE_DIR"
 APP_DIR="$STAGE_DIR/Anything.app"
 mkdir -p "$APP_DIR/Contents/MacOS/locales" "$APP_DIR/Contents/Resources"
 
-cp "target/release/anything" "$APP_DIR/Contents/MacOS/anything"
-cp "target/release/anything-service" "$APP_DIR/Contents/MacOS/anything-service"
-cp "target/release/anything-cli" "$APP_DIR/Contents/MacOS/anything-cli"
+cp "$BIN_DIR/anything" "$APP_DIR/Contents/MacOS/anything"
+cp "$BIN_DIR/anything-service" "$APP_DIR/Contents/MacOS/anything-service"
+cp "$BIN_DIR/anything-cli" "$APP_DIR/Contents/MacOS/anything-cli"
 cp crates/anything-ui/locales/*.json "$APP_DIR/Contents/MacOS/locales/"
 chmod +x "$APP_DIR/Contents/MacOS/anything" "$APP_DIR/Contents/MacOS/anything-service" "$APP_DIR/Contents/MacOS/anything-cli"
 
@@ -107,12 +120,12 @@ fi
 
 if [ "$SIGN_ID" = "-" ]; then
   codesign --force --deep --sign - --identifier "${APP_ID}" "$APP_DIR"
-  codesign --force --sign - --identifier "${APP_ID}.service" "target/release/anything-service"
-  codesign --force --sign - --identifier "${APP_ID}.cli" "target/release/anything-cli"
+  codesign --force --sign - --identifier "${APP_ID}.service" "$BIN_DIR/anything-service"
+  codesign --force --sign - --identifier "${APP_ID}.cli" "$BIN_DIR/anything-cli"
 else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}" "$APP_DIR"
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}.service" "target/release/anything-service"
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}.cli" "target/release/anything-cli"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}.service" "$BIN_DIR/anything-service"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" --identifier "${APP_ID}.cli" "$BIN_DIR/anything-cli"
 fi
 codesign --verify --deep --strict "$APP_DIR"
 
@@ -135,8 +148,8 @@ fi
 PKG_ROOT="$STAGE_DIR/pkg-root"
 mkdir -p "$PKG_ROOT/Applications" "$PKG_ROOT/usr/local/bin"
 cp -R "$APP_DIR" "$PKG_ROOT/Applications/Anything.app"
-cp "target/release/anything-cli" "$PKG_ROOT/usr/local/bin/anything-cli"
-cp "target/release/anything-service" "$PKG_ROOT/usr/local/bin/anything-service"
+cp "$BIN_DIR/anything-cli" "$PKG_ROOT/usr/local/bin/anything-cli"
+cp "$BIN_DIR/anything-service" "$PKG_ROOT/usr/local/bin/anything-service"
 
 PKG_OUT="$DIST_DIR/Anything-${VERSION}-macos-${ARCH}.pkg"
 rm -f "$PKG_OUT"
@@ -152,9 +165,9 @@ PORT_DIR="$STAGE_DIR/Anything-${VERSION}-macos-${ARCH}-portable"
 rm -rf "$PORT_DIR"
 mkdir -p "$PORT_DIR"
 cp -R "$APP_DIR" "$PORT_DIR/Anything.app"
-cp "target/release/anything" "$PORT_DIR/anything"
-cp "target/release/anything-service" "$PORT_DIR/anything-service"
-cp "target/release/anything-cli" "$PORT_DIR/anything-cli"
+cp "$BIN_DIR/anything" "$PORT_DIR/anything"
+cp "$BIN_DIR/anything-service" "$PORT_DIR/anything-service"
+cp "$BIN_DIR/anything-cli" "$PORT_DIR/anything-cli"
 cp "README.md" "$PORT_DIR/README.md"
 cp "LICENSE" "$PORT_DIR/LICENSE"
 

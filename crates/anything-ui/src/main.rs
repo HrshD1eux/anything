@@ -1,9 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod batch_rename;
 mod config;
+mod disk_usage;
+mod dupes;
 mod efu;
+mod help;
 mod i18n;
 mod icons;
+mod options;
 mod preview;
 mod shell;
 mod theme;
@@ -17,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
-use regex::RegexBuilder;
 use anything_core::{
     format_size, format_size_with_unit, format_unix_secs, SearchIndex, SizeDisplayUnit,
     FLAG_HIDDEN, FLAG_SYSTEM,
@@ -31,10 +35,12 @@ use anything_query::{
     MAX_DISPLAY_HITS,
 };
 
+use crate::batch_rename::{BatchRenameState, RenameCaseMode};
 use crate::config::{
-    default_custom_filters, default_excludes, AppConfig, Bookmark, CustomFilter, HotkeyChoice,
-    ThemeKind,
+    default_custom_filters, default_excludes, AppConfig, Bookmark, CustomFilter, ThemeKind,
 };
+use crate::disk_usage::DiskUsageState;
+use crate::dupes::DuplicatesState;
 use crate::i18n::LocaleCatalog;
 use crate::icons::{
     app_icon_data, paint_search_icon, paint_sort_chevron, paint_status_dot, paint_typed_entry_icon,
@@ -255,60 +261,6 @@ struct DaemonStatusInfo {
     error: Option<String>,
 }
 
-struct DiskUsageState {
-    loading: bool,
-    current_entry_id: Option<u32>,
-    current_path: String,
-    parent_entry_id: Option<u32>,
-    total_size: u64,
-    elapsed_us: u64,
-    items: Arc<Vec<IpcDiskUsageEntry>>,
-    error: Option<String>,
-}
-
-impl Default for DiskUsageState {
-    fn default() -> Self {
-        Self {
-            loading: false,
-            current_entry_id: None,
-            current_path: "All Volumes".into(),
-            parent_entry_id: None,
-            total_size: 0,
-            elapsed_us: 0,
-            items: Arc::new(Vec::new()),
-            error: None,
-        }
-    }
-}
-
-struct DuplicatesState {
-    loading: bool,
-    mode: IpcDupeMode,
-    max_groups: usize,
-    max_hash_mb: u64,
-    total_groups: usize,
-    total_wasted_bytes: u64,
-    elapsed_us: u64,
-    groups: Arc<Vec<IpcDuplicateGroup>>,
-    error: Option<String>,
-}
-
-impl Default for DuplicatesState {
-    fn default() -> Self {
-        Self {
-            loading: false,
-            mode: IpcDupeMode::SameSizeAndName,
-            max_groups: 500,
-            max_hash_mb: 2048,
-            total_groups: 0,
-            total_wasted_bytes: 0,
-            elapsed_us: 0,
-            groups: Arc::new(Vec::new()),
-            error: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
     Csv,
@@ -338,27 +290,6 @@ impl ExportFormat {
             ExportFormat::Json => IpcExportFormat::Json,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RenameCaseMode {
-    Keep,
-    Lower,
-    Upper,
-}
-
-#[derive(Clone)]
-struct BatchRenameState {
-    /// `(full_path, original_name)` pairs.
-    items: Vec<(String, String)>,
-    find: String,
-    replace: String,
-    use_regex: bool,
-    prefix: String,
-    suffix: String,
-    counter_start: u32,
-    counter_pad: usize,
-    case_mode: RenameCaseMode,
 }
 
 #[derive(Clone)]
@@ -400,103 +331,102 @@ impl Default for SearchTab {
     }
 }
 
-struct SearchApp {
-    config: AppConfig,
-    pal: ThemePalette,
-    view: AppView,
-    query: String,
-    type_filter: TypeFilter,
-    active_custom_filter: Option<usize>,
-    fuzzy_mode: bool,
-    search_modes: IpcSearchModes,
-    sort_field: IpcSortField,
-    sort_dir: IpcSortDir,
-    generation: u64,
-    last_applied_generation: u64,
+pub(crate) struct SearchApp {
+    pub(crate) config: AppConfig,
+    pub(crate) pal: ThemePalette,
+    pub(crate) view: AppView,
+    pub(crate) query: String,
+    pub(crate) type_filter: TypeFilter,
+    pub(crate) active_custom_filter: Option<usize>,
+    pub(crate) fuzzy_mode: bool,
+    pub(crate) search_modes: IpcSearchModes,
+    pub(crate) sort_field: IpcSortField,
+    pub(crate) sort_dir: IpcSortDir,
+    pub(crate) generation: u64,
+    pub(crate) last_applied_generation: u64,
 
-    total_indexed: usize,
-    total_hits: usize,
-    elapsed_us: u64,
-    indexing: bool,
-    status_error: Option<String>,
-    is_standalone_walk: bool,
+    pub(crate) total_indexed: usize,
+    pub(crate) total_hits: usize,
+    pub(crate) elapsed_us: u64,
+    pub(crate) indexing: bool,
+    pub(crate) status_error: Option<String>,
+    pub(crate) is_standalone_walk: bool,
 
-    cached_offset: usize,
-    cached_rows: Vec<IpcRow>,
-    selected_idx: Option<usize>,
-    selection_anchor: Option<usize>,
-    selected_rows: BTreeSet<usize>,
-    hovered_row: Option<usize>,
-    scroll_to_selected: bool,
+    pub(crate) cached_offset: usize,
+    pub(crate) cached_rows: Vec<IpcRow>,
+    pub(crate) selected_idx: Option<usize>,
+    pub(crate) selection_anchor: Option<usize>,
+    pub(crate) selected_rows: BTreeSet<usize>,
+    pub(crate) hovered_row: Option<usize>,
+    pub(crate) scroll_to_selected: bool,
 
-    show_details_pane: bool,
-    search_menu_open: bool,
-    show_status_dialog: bool,
-    show_excludes_dialog: bool,
-    show_bookmarks_dialog: bool,
-    show_custom_filters_dialog: bool,
-    show_options_dialog: bool,
-    show_help_dialog: bool,
-    show_export_dialog: bool,
-    show_efu_dialog: bool,
+    pub(crate) show_details_pane: bool,
+    pub(crate) search_menu_open: bool,
+    pub(crate) show_status_dialog: bool,
+    pub(crate) show_excludes_dialog: bool,
+    pub(crate) show_bookmarks_dialog: bool,
+    pub(crate) show_custom_filters_dialog: bool,
+    pub(crate) show_options_dialog: bool,
+    pub(crate) show_help_dialog: bool,
+    pub(crate) show_export_dialog: bool,
+    pub(crate) show_efu_dialog: bool,
 
-    new_exclude_draft: String,
-    new_bookmark_name: String,
-    new_filter_name: String,
-    new_filter_query: String,
-    new_include_draft: String,
-    include_paths: Vec<String>,
-    includes_loading: bool,
-    new_content_root_draft: String,
-    content_root_paths: Vec<String>,
-    content_indexed_files: usize,
-    content_roots_loading: bool,
-    explorer_menu_enabled: bool,
-    tabs: Vec<SearchTab>,
-    active_tab: usize,
-    locale: Arc<LocaleCatalog>,
-    available_locales: Vec<(String, String)>,
-    export_path_draft: String,
-    export_format: ExportFormat,
-    export_loading: bool,
-    efu_path_draft: String,
-    active_efu_path: Option<String>,
-    http_enabled: bool,
-    http_bind_addr: String,
-    http_running: bool,
-    etp_enabled: bool,
-    etp_bind_addr: String,
-    etp_running: bool,
-    daemon_status: Option<DaemonStatusInfo>,
+    pub(crate) new_exclude_draft: String,
+    pub(crate) new_bookmark_name: String,
+    pub(crate) new_filter_name: String,
+    pub(crate) new_filter_query: String,
+    pub(crate) new_include_draft: String,
+    pub(crate) include_paths: Vec<String>,
+    pub(crate) includes_loading: bool,
+    pub(crate) new_content_root_draft: String,
+    pub(crate) content_root_paths: Vec<String>,
+    pub(crate) content_indexed_files: usize,
+    pub(crate) content_roots_loading: bool,
+    pub(crate) explorer_menu_enabled: bool,
+    pub(crate) tabs: Vec<SearchTab>,
+    pub(crate) active_tab: usize,
+    pub(crate) locale: Arc<LocaleCatalog>,
+    pub(crate) available_locales: Vec<(String, String)>,
+    pub(crate) export_path_draft: String,
+    pub(crate) export_format: ExportFormat,
+    pub(crate) export_loading: bool,
+    pub(crate) efu_path_draft: String,
+    pub(crate) active_efu_path: Option<String>,
+    pub(crate) http_enabled: bool,
+    pub(crate) http_bind_addr: String,
+    pub(crate) http_running: bool,
+    pub(crate) etp_enabled: bool,
+    pub(crate) etp_bind_addr: String,
+    pub(crate) etp_running: bool,
+    pub(crate) daemon_status: Option<DaemonStatusInfo>,
 
-    rename_target: Option<(String, String)>,
-    rename_needs_focus: bool,
-    batch_rename: Option<BatchRenameState>,
-    rename_undo_stack: Vec<Vec<(String, String)>>,
-    delete_targets: Vec<(String, String)>,
-    toast: Option<(String, Instant)>,
+    pub(crate) rename_target: Option<(String, String)>,
+    pub(crate) rename_needs_focus: bool,
+    pub(crate) batch_rename: Option<BatchRenameState>,
+    pub(crate) rename_undo_stack: Vec<Vec<(String, String)>>,
+    pub(crate) delete_targets: Vec<(String, String)>,
+    pub(crate) toast: Option<(String, Instant)>,
 
-    disk_usage: DiskUsageState,
-    duplicates: DuplicatesState,
+    pub(crate) disk_usage: DiskUsageState,
+    pub(crate) duplicates: DuplicatesState,
 
-    preview_cache: Option<ItemPreview>,
-    preview_worker: PreviewWorker,
-    tray_host: TrayHost,
-    window_visible: bool,
-    applied_initial_topmost: bool,
-    rev_rx: Receiver<(u64, bool)>,
-    last_seen_revision: u64,
-    last_auto_refresh: Instant,
-    in_flight_window: Option<(usize, usize)>,
+    pub(crate) preview_cache: Option<ItemPreview>,
+    pub(crate) preview_worker: PreviewWorker,
+    pub(crate) tray_host: TrayHost,
+    pub(crate) window_visible: bool,
+    pub(crate) applied_initial_topmost: bool,
+    pub(crate) rev_rx: Receiver<(u64, bool)>,
+    pub(crate) last_seen_revision: u64,
+    pub(crate) last_auto_refresh: Instant,
+    pub(crate) in_flight_window: Option<(usize, usize)>,
 
-    req_tx: Sender<WorkerReq>,
-    res_rx: Receiver<WorkerResp>,
-    focus_search: bool,
-    blur_search: bool,
-    search_has_focus: bool,
-    search_widget_id: Option<egui::Id>,
+    pub(crate) req_tx: Sender<WorkerReq>,
+    pub(crate) res_rx: Receiver<WorkerResp>,
+    pub(crate) focus_search: bool,
+    pub(crate) blur_search: bool,
+    pub(crate) search_has_focus: bool,
+    pub(crate) search_widget_id: Option<egui::Id>,
 }
-
 struct LaunchOptions {
     initial_query: Option<String>,
     initial_view: AppView,
@@ -680,13 +610,13 @@ impl SearchApp {
         self.locale.tr_fmt(key, fallback, vars)
     }
 
-    fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
+    pub(crate) fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
         self.config.theme = kind;
         self.pal = apply_theme(ctx, kind);
         self.config.save();
     }
 
-    fn set_always_on_top(&mut self, ctx: &egui::Context, on_top: bool) {
+    pub(crate) fn set_always_on_top(&mut self, ctx: &egui::Context, on_top: bool) {
         self.config.always_on_top = on_top;
         self.config.save();
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
@@ -696,7 +626,7 @@ impl SearchApp {
         }));
     }
 
-    fn set_toast(&mut self, msg: impl Into<String>) {
+    pub(crate) fn set_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
     }
 
@@ -733,7 +663,7 @@ impl SearchApp {
         self.dispatch_fetch(0);
     }
 
-    fn effective_query(&self) -> String {
+    pub(crate) fn effective_query(&self) -> String {
         let prefix = if let Some(idx) = self.active_custom_filter {
             self.config
                 .custom_filters
@@ -805,7 +735,7 @@ impl SearchApp {
         out
     }
 
-    fn dispatch_fetch(&mut self, offset: usize) {
+    pub(crate) fn dispatch_fetch(&mut self, offset: usize) {
         self.generation = self.generation.wrapping_add(1);
         let eff = self.effective_query();
         self.in_flight_window = Some((offset, offset + PAGE_WINDOW));
@@ -822,13 +752,13 @@ impl SearchApp {
         });
     }
 
-    fn dispatch_disk_usage(&mut self, parent_entry_id: Option<u32>) {
+    pub(crate) fn dispatch_disk_usage(&mut self, parent_entry_id: Option<u32>) {
         self.disk_usage.loading = true;
         self.disk_usage.error = None;
         let _ = self.req_tx.send(WorkerReq::DiskUsage { parent_entry_id });
     }
 
-    fn dispatch_duplicates(&mut self) {
+    pub(crate) fn dispatch_duplicates(&mut self) {
         self.duplicates.loading = true;
         self.duplicates.error = None;
         let _ = self.req_tx.send(WorkerReq::Duplicates {
@@ -848,7 +778,7 @@ impl SearchApp {
         let _ = self.req_tx.send(WorkerReq::GetIncludes);
     }
 
-    fn dispatch_set_includes(&mut self, paths: Vec<String>) {
+    pub(crate) fn dispatch_set_includes(&mut self, paths: Vec<String>) {
         if self.is_standalone_walk {
             return;
         }
@@ -864,7 +794,7 @@ impl SearchApp {
         let _ = self.req_tx.send(WorkerReq::GetContentRoots);
     }
 
-    fn dispatch_set_content_roots(&mut self, paths: Vec<String>) {
+    pub(crate) fn dispatch_set_content_roots(&mut self, paths: Vec<String>) {
         if self.is_standalone_walk {
             return;
         }
@@ -965,7 +895,7 @@ impl SearchApp {
         let _ = self.req_tx.send(WorkerReq::GetHttpConfig);
     }
 
-    fn dispatch_set_http_config(&mut self, enabled: bool, bind_addr: String) {
+    pub(crate) fn dispatch_set_http_config(&mut self, enabled: bool, bind_addr: String) {
         if self.is_standalone_walk {
             return;
         }
@@ -979,7 +909,7 @@ impl SearchApp {
         let _ = self.req_tx.send(WorkerReq::GetEtpConfig);
     }
 
-    fn dispatch_set_etp_config(&mut self, enabled: bool, bind_addr: String) {
+    pub(crate) fn dispatch_set_etp_config(&mut self, enabled: bool, bind_addr: String) {
         if self.is_standalone_walk {
             return;
         }
@@ -1389,7 +1319,7 @@ impl SearchApp {
         self.dispatch_fetch(0);
     }
 
-    fn query_daemon_status(&mut self) {
+    pub(crate) fn query_daemon_status(&mut self) {
         if self.is_standalone_walk {
             self.daemon_status = Some(DaemonStatusInfo {
                 total_indexed: self.total_indexed,
@@ -2338,6 +2268,7 @@ impl SearchApp {
         let p = self.pal;
 
         let loc = Arc::clone(&self.locale);
+        let rtl = loc.is_rtl();
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::NONE
@@ -2346,7 +2277,7 @@ impl SearchApp {
                     .stroke(Stroke::new(1.0, p.border_subtle)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.with_layout(crate::theme::row_layout(rtl), |ui| {
                     let dot_color = if self.status_error.is_some() {
                         p.status_err
                     } else if self.indexing {
@@ -2420,7 +2351,7 @@ impl SearchApp {
                     };
                     ui.label(egui::RichText::new(left_text).size(11.5).color(p.text_secondary));
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(crate::theme::row_layout(!rtl), |ui| {
                         let hk_status = if self.tray_host.is_hotkey_registered() {
                             self.config.hotkey.label().to_string()
                         } else {
@@ -2450,7 +2381,12 @@ impl SearchApp {
         let p = self.pal;
         let loc = Arc::clone(&self.locale);
         let default_w = (ctx.screen_rect().width() * 0.25).clamp(220.0, 290.0);
-        egui::SidePanel::right("details_pane")
+        let details_panel = if loc.is_rtl() {
+            egui::SidePanel::left("details_pane")
+        } else {
+            egui::SidePanel::right("details_pane")
+        };
+        details_panel
             .resizable(true)
             .default_width(default_w)
             .min_width(210.0)
@@ -2635,7 +2571,7 @@ impl SearchApp {
             });
     }
 
-    fn render_offline_card(&mut self, ui: &mut egui::Ui, err: &str) {
+    pub(crate) fn render_offline_card(&mut self, ui: &mut egui::Ui, err: &str) {
         let p = self.pal;
         let loc = Arc::clone(&self.locale);
         ui.add_space(48.0);
@@ -2856,11 +2792,12 @@ impl SearchApp {
             None
         };
 
+        let rtl = self.locale.is_rtl();
         let mut table = TableBuilder::new(ui)
             .striped(false)
             .resizable(true)
             .sense(egui::Sense::click_and_drag())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .cell_layout(crate::theme::row_layout(rtl))
             .column(Column::initial(name_w).at_least(120.0).clip(true));
         if show_ext {
             table = table.column(Column::initial(ext_w).at_least(48.0).clip(true));
@@ -3350,695 +3287,6 @@ impl SearchApp {
             });
     }
 
-    fn render_disk_usage_view(&mut self, ui: &mut egui::Ui) {
-        if let Some(err) = self.disk_usage.error.clone() {
-            self.render_offline_card(ui, &err);
-            return;
-        }
-        let p = self.pal;
-        let loc = Arc::clone(&self.locale);
-        let is_all_volumes = self.disk_usage.current_entry_id.is_none();
-        let items = Arc::clone(&self.disk_usage.items);
-
-        let sum_vol_total: u64 = items.iter().map(|i| i.volume_total_bytes).sum();
-        let sum_vol_free: u64 = items.iter().map(|i| i.volume_free_bytes).sum();
-        let sum_vol_used: u64 = items
-            .iter()
-            .map(|i| {
-                if i.volume_total_bytes > 0 {
-                    i.volume_total_bytes.saturating_sub(i.volume_free_bytes)
-                } else {
-                    i.size
-                }
-            })
-            .sum();
-        let sum_indexed: u64 = items.iter().map(|i| i.size).sum();
-
-        egui::Frame::NONE
-            .fill(p.bg_panel)
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                    let can_up = !is_all_volumes;
-                    if ui
-                        .add_enabled(can_up, egui::Button::new(loc.tr("du.up", "Up")))
-                        .clicked()
-                    {
-                        self.dispatch_disk_usage(self.disk_usage.parent_entry_id);
-                    }
-                    if ui.button(loc.tr("du.all_volumes", "All Volumes")).clicked() {
-                        self.dispatch_disk_usage(None);
-                    }
-                    if ui.button(loc.tr("du.refresh", "Refresh")).clicked() {
-                        self.dispatch_disk_usage(self.disk_usage.current_entry_id);
-                    }
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(&self.disk_usage.current_path)
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    if self.disk_usage.loading {
-                        ui.label(
-                            egui::RichText::new(loc.tr("du.calculating", "Calculating..."))
-                                .color(p.text_muted),
-                        );
-                    } else if is_all_volumes && !items.is_empty() && sum_vol_total > 0 {
-                        let used_pct = (sum_vol_used as f64 / sum_vol_total as f64) * 100.0;
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{}: {}   |   {}: {} ({:.1}%)   |   {}: {}   |   {}: {}",
-                                loc.tr("du.col.total_space", "Total Space"),
-                                format_size(sum_vol_total, false),
-                                loc.tr("du.col.used_space", "Used Space"),
-                                format_size(sum_vol_used, false),
-                                used_pct,
-                                loc.tr("du.col.free_space", "Free Space"),
-                                format_size(sum_vol_free, false),
-                                loc.tr("du.col.total_size", "Total Size"),
-                                format_size(sum_indexed, false),
-                            ))
-                            .size(12.0)
-                            .color(p.text_secondary),
-                        );
-                    }
-                });
-            });
-
-        let total = self.disk_usage.total_size.max(1);
-        let avail_w = ui.available_width();
-        let du_ctx = ui.ctx().clone();
-
-        if is_all_volumes {
-            let count_w = 88.0;
-            let cap_w = 100.0;
-            let free_w = 100.0;
-            let used_w = 100.0;
-            let bar_w = (avail_w * 0.24).clamp(140.0, 230.0);
-            let name_w = (avail_w - bar_w - used_w - free_w - cap_w - count_w - 40.0).max(110.0);
-            let track_w = (bar_w - 58.0).clamp(52.0, 140.0);
-
-            TableBuilder::new(ui)
-                .striped(false)
-                .resizable(true)
-                .sense(egui::Sense::click())
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(name_w).at_least(100.0).clip(true))
-                .column(Column::initial(bar_w).at_least(130.0).clip(true))
-                .column(Column::initial(used_w).at_least(80.0).clip(true))
-                .column(Column::initial(free_w).at_least(80.0).clip(true))
-                .column(Column::initial(cap_w).at_least(80.0).clip(true))
-                .column(Column::initial(count_w).at_least(70.0).clip(true))
-                .header(28.0, |mut h| {
-                    for (lbl, right) in [
-                        (loc.tr("table.col.name", "Name"), false),
-                        (loc.tr("du.col.share", "Share"), false),
-                        (loc.tr("du.col.used_space", "Used Space"), true),
-                        (loc.tr("du.col.free_space", "Free Space"), true),
-                        (loc.tr("du.col.total_space", "Total Space"), true),
-                        (loc.tr("du.col.items", "Items"), true),
-                    ] {
-                        h.col(|ui| {
-                            let rect = ui.max_rect();
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, p.bg_header);
-                            ui.painter().line_segment(
-                                [rect.left_bottom(), rect.right_bottom()],
-                                Stroke::new(1.0, p.border_subtle),
-                            );
-                            let layout = if right {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            } else {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            };
-                            ui.with_layout(layout, |ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(lbl)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(p.text_secondary),
-                                );
-                            });
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(30.0, items.len(), |mut row_ui| {
-                        let item = &items[row_ui.index()];
-                        let has_cap = item.volume_total_bytes > 0;
-                        let used = if has_cap {
-                            item.volume_total_bytes.saturating_sub(item.volume_free_bytes)
-                        } else {
-                            item.size
-                        };
-                        let pct = if has_cap {
-                            (used as f64 / item.volume_total_bytes as f64).clamp(0.0, 1.0)
-                        } else {
-                            (item.size as f64 / total as f64).clamp(0.0, 1.0)
-                        };
-                        let mut drill = false;
-
-                        row_ui.col(|ui| {
-                            ui.add_space(8.0);
-                            paint_typed_entry_icon(ui, &item.name, item.is_dir);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&item.name)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(p.text_primary),
-                                )
-                                .truncate()
-                                .sense(egui::Sense::hover()),
-                            );
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.horizontal(|ui| {
-                                let (track, _) = ui.allocate_exact_size(
-                                    Vec2::new(track_w, 8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter()
-                                    .rect_filled(track, CornerRadius::same(4), p.bg_bar_track);
-                                let fill_w = (track.width() * pct as f32)
-                                    .max(if used > 0 { 3.0 } else { 0.0 });
-                                let fill = Rect::from_min_max(
-                                    track.left_top(),
-                                    Pos2::new(track.left() + fill_w, track.bottom()),
-                                );
-                                ui.painter()
-                                    .rect_filled(fill, CornerRadius::same(4), p.bg_bar_fill);
-                                ui.label(
-                                    egui::RichText::new(format!("{:.1}%", pct * 100.0))
-                                        .size(11.5)
-                                        .color(p.text_secondary),
-                                );
-                            });
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(format_size_with_unit(
-                                        used,
-                                        false,
-                                        self.config.size_unit,
-                                    ))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(p.text_primary),
-                                )
-                                .on_hover_text(format!(
-                                    "Indexed user/system files: {}",
-                                    format_size_with_unit(item.size, false, self.config.size_unit)
-                                ));
-                            });
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                let free_str = if has_cap {
-                                    format_size_with_unit(
-                                        item.volume_free_bytes,
-                                        false,
-                                        self.config.size_unit,
-                                    )
-                                } else {
-                                    "-".into()
-                                };
-                                ui.label(
-                                    egui::RichText::new(free_str)
-                                        .size(12.0)
-                                        .color(p.text_secondary),
-                                );
-                            });
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                let cap_str = if has_cap {
-                                    format_size_with_unit(
-                                        item.volume_total_bytes,
-                                        false,
-                                        self.config.size_unit,
-                                    )
-                                } else {
-                                    "-".into()
-                                };
-                                ui.label(
-                                    egui::RichText::new(cap_str)
-                                        .size(12.0)
-                                        .color(p.text_secondary),
-                                );
-                            });
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(format_thousands(item.item_count as usize))
-                                        .size(12.0)
-                                        .color(p.text_muted),
-                                );
-                            });
-                        });
-
-                        let row_resp = row_ui.response();
-                        if row_resp.double_clicked() || (item.is_dir && row_resp.clicked()) {
-                            drill = true;
-                        }
-                        let mut copy_du_path = false;
-                        row_resp.context_menu(|ui| {
-                            if ui.button(loc.tr("menu.open", "Open")).clicked() {
-                                shell::open_item(&item.full_path);
-                                ui.close_menu();
-                            }
-                            if ui
-                                .button(loc.tr("menu.reveal", "Show in File Explorer"))
-                                .clicked()
-                            {
-                                shell::reveal_in_explorer(&item.full_path);
-                                ui.close_menu();
-                            }
-                            if ui.button(loc.tr("details.copy_path", "Copy Full Path")).clicked() {
-                                copy_du_path = true;
-                                ui.close_menu();
-                            }
-                            if ui.button(loc.tr("menu.properties", "Properties")).clicked() {
-                                shell::show_properties(&item.full_path);
-                                ui.close_menu();
-                            }
-                        });
-                        if copy_du_path {
-                            du_ctx.copy_text(item.full_path.clone());
-                            self.set_toast(loc.tr("toast.copied_path", "Copied full path").to_owned());
-                        }
-
-                        if drill {
-                            if item.is_dir {
-                                self.dispatch_disk_usage(Some(item.entry_id));
-                            } else {
-                                shell::open_item(&item.full_path);
-                            }
-                        }
-                    });
-                });
-        } else {
-            let bar_w = (avail_w * 0.24).clamp(140.0, 220.0);
-            let size_w = 100.0;
-            let count_w = 90.0;
-            let name_w = (avail_w - bar_w - size_w - count_w - 32.0).max(140.0);
-            let track_w = (bar_w - 58.0).clamp(52.0, 140.0);
-
-            TableBuilder::new(ui)
-                .striped(false)
-                .resizable(true)
-                .sense(egui::Sense::click())
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(name_w).at_least(120.0).clip(true))
-                .column(Column::initial(bar_w).at_least(120.0).clip(true))
-                .column(Column::initial(size_w).at_least(80.0).clip(true))
-                .column(Column::initial(count_w).at_least(70.0).clip(true))
-                .header(28.0, |mut h| {
-                    for (lbl, right) in [
-                        (loc.tr("table.col.name", "Name"), false),
-                        (loc.tr("du.col.share", "Share"), false),
-                        (loc.tr("table.col.size", "Size"), true),
-                        (loc.tr("du.col.items", "Items"), true),
-                    ] {
-                        h.col(|ui| {
-                            let rect = ui.max_rect();
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, p.bg_header);
-                            ui.painter().line_segment(
-                                [rect.left_bottom(), rect.right_bottom()],
-                                Stroke::new(1.0, p.border_subtle),
-                            );
-                            let layout = if right {
-                                egui::Layout::right_to_left(egui::Align::Center)
-                            } else {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            };
-                            ui.with_layout(layout, |ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(lbl)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(p.text_secondary),
-                                );
-                            });
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(28.0, items.len(), |mut row_ui| {
-                        let item = &items[row_ui.index()];
-                        let pct = (item.size as f64 / total as f64).clamp(0.0, 1.0);
-                        let mut drill = false;
-
-                        row_ui.col(|ui| {
-                            ui.add_space(8.0);
-                            paint_typed_entry_icon(ui, &item.name, item.is_dir);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&item.name)
-                                        .size(13.0)
-                                        .color(p.text_primary),
-                                )
-                                .truncate()
-                                .sense(egui::Sense::hover()),
-                            );
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.horizontal(|ui| {
-                                let (track, _) = ui.allocate_exact_size(
-                                    Vec2::new(track_w, 8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter()
-                                    .rect_filled(track, CornerRadius::same(4), p.bg_bar_track);
-                                let fill_w = (track.width() * pct as f32)
-                                    .max(if item.size > 0 { 3.0 } else { 0.0 });
-                                let fill = Rect::from_min_max(
-                                    track.left_top(),
-                                    Pos2::new(track.left() + fill_w, track.bottom()),
-                                );
-                                ui.painter()
-                                    .rect_filled(fill, CornerRadius::same(4), p.bg_bar_fill);
-                                ui.label(
-                                    egui::RichText::new(format!("{:.1}%", pct * 100.0))
-                                        .size(11.5)
-                                        .color(p.text_secondary),
-                                );
-                            });
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(format_size_with_unit(
-                                        item.size,
-                                        false,
-                                        self.config.size_unit,
-                                    ))
-                                    .size(12.0)
-                                    .color(p.text_primary),
-                                );
-                            });
-                        });
-
-                        row_ui.col(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(format_thousands(item.item_count as usize))
-                                        .size(12.0)
-                                        .color(p.text_muted),
-                                );
-                            });
-                        });
-
-                        let row_resp = row_ui.response();
-                        if row_resp.double_clicked() || (item.is_dir && row_resp.clicked()) {
-                            drill = true;
-                        }
-                        let mut copy_du_path = false;
-                        row_resp.context_menu(|ui| {
-                            if ui.button(loc.tr("menu.open", "Open")).clicked() {
-                                shell::open_item(&item.full_path);
-                                ui.close_menu();
-                            }
-                            if ui
-                                .button(loc.tr("menu.reveal", "Show in File Explorer"))
-                                .clicked()
-                            {
-                                shell::reveal_in_explorer(&item.full_path);
-                                ui.close_menu();
-                            }
-                            if ui.button(loc.tr("details.copy_path", "Copy Full Path")).clicked() {
-                                copy_du_path = true;
-                                ui.close_menu();
-                            }
-                            if ui.button(loc.tr("menu.properties", "Properties")).clicked() {
-                                shell::show_properties(&item.full_path);
-                                ui.close_menu();
-                            }
-                        });
-                        if copy_du_path {
-                            du_ctx.copy_text(item.full_path.clone());
-                            self.set_toast(loc.tr("toast.copied_path", "Copied full path").to_owned());
-                        }
-
-                        if drill {
-                            if item.is_dir {
-                                self.dispatch_disk_usage(Some(item.entry_id));
-                            } else {
-                                shell::open_item(&item.full_path);
-                            }
-                        }
-                    });
-                });
-        }
-    }
-
-    fn render_duplicates_view(&mut self, ui: &mut egui::Ui) {
-        if let Some(err) = self.duplicates.error.clone() {
-            self.render_offline_card(ui, &err);
-            return;
-        }
-        let p = self.pal;
-        let loc = Arc::clone(&self.locale);
-
-        egui::Frame::NONE
-            .fill(p.bg_panel)
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let scan_btn = egui::Button::new(
-                        egui::RichText::new(loc.tr("dupes.scan", "Scan Duplicates"))
-                            .size(12.5)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(p.accent_blue)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(6));
-                    if ui.add(scan_btn).clicked() {
-                        self.dispatch_duplicates();
-                    }
-
-                    ui.separator();
-                    for (mode, label) in [
-                        (IpcDupeMode::SameSizeAndName, loc.tr("dupes.mode.size_name", "Size + Name")),
-                        (IpcDupeMode::SameSizeOnly, loc.tr("dupes.mode.size_only", "Size Only")),
-                        (IpcDupeMode::FuzzyName, loc.tr("dupes.mode.fuzzy_name", "Fuzzy Name")),
-                        (IpcDupeMode::SimilarImages, loc.tr("dupes.mode.similar_images", "Similar Images")),
-                        (IpcDupeMode::AudioTags, loc.tr("dupes.mode.audio_tags", "Audio Tags")),
-                        (IpcDupeMode::ExactBlake3, loc.tr("dupes.mode.blake3", "BLAKE3 Exact")),
-                    ] {
-                        let active = self.duplicates.mode == mode;
-                        if ui.add(toggle_pill(label, active, p)).clicked() {
-                            self.duplicates.mode = mode;
-                        }
-                    }
-
-                    ui.separator();
-                    let max_lbl = if self.duplicates.max_groups == 0 {
-                        loc.tr("dupes.max_all", "Max: All").to_string()
-                    } else {
-                        loc.tr_fmt(
-                            "dupes.max_n",
-                            "Max: {count}",
-                            &[("count", &self.duplicates.max_groups.to_string())],
-                        )
-                    };
-                    egui::ComboBox::from_id_salt("dupe_max_groups")
-                        .selected_text(max_lbl)
-                        .width(88.0)
-                        .show_ui(ui, |ui| {
-                            for g in [200usize, 500, 1000] {
-                                ui.selectable_value(
-                                    &mut self.duplicates.max_groups,
-                                    g,
-                                    loc.tr_fmt(
-                                        "dupes.groups_n",
-                                        "{count} groups",
-                                        &[("count", &g.to_string())],
-                                    ),
-                                );
-                            }
-                            ui.selectable_value(
-                                &mut self.duplicates.max_groups,
-                                0,
-                                loc.tr("dupes.all_unlimited", "All (Unlimited)"),
-                            );
-                        });
-
-                    if matches!(
-                        self.duplicates.mode,
-                        IpcDupeMode::ExactBlake3 | IpcDupeMode::SimilarImages | IpcDupeMode::AudioTags
-                    ) {
-                        let cap_lbl = if self.duplicates.max_hash_mb == 0 {
-                            loc.tr("dupes.cap_all", "Cap: All sizes").to_string()
-                        } else {
-                            loc.tr_fmt(
-                                "dupes.cap_mb",
-                                "Cap: {mb} MB",
-                                &[("mb", &self.duplicates.max_hash_mb.to_string())],
-                            )
-                        };
-                        egui::ComboBox::from_id_salt("dupe_hash_cap")
-                            .selected_text(cap_lbl)
-                            .width(105.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.duplicates.max_hash_mb,
-                                    512,
-                                    loc.tr("dupes.cap_512mb", "Up to 512 MB"),
-                                );
-                                ui.selectable_value(
-                                    &mut self.duplicates.max_hash_mb,
-                                    2048,
-                                    loc.tr("dupes.cap_2gb", "Up to 2 GB"),
-                                );
-                                ui.selectable_value(
-                                    &mut self.duplicates.max_hash_mb,
-                                    0,
-                                    loc.tr("dupes.all_sizes", "All sizes"),
-                                );
-                            });
-                    }
-
-                    if self.duplicates.loading {
-                        ui.label(
-                            egui::RichText::new(loc.tr("dupes.scanning", "Scanning duplicates..."))
-                                .color(p.accent_blue),
-                        );
-                    } else {
-                        let scope = self.effective_query();
-                        let scope_str = if scope.is_empty() {
-                            loc.tr("du.all_volumes", "All Volumes").to_string()
-                        } else {
-                            format!("Scope: {scope}")
-                        };
-                        ui.label(
-                            egui::RichText::new(scope_str)
-                                .size(11.5)
-                                .color(p.text_muted),
-                        );
-                    }
-                });
-            });
-
-        let groups = Arc::clone(&self.duplicates.groups);
-        if groups.is_empty() && !self.duplicates.loading {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(loc.tr(
-                        "dupes.none_found",
-                        "No duplicate files found for the current scope.",
-                    ))
-                    .size(13.0)
-                    .color(p.text_muted),
-                );
-            });
-            return;
-        }
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                for g in groups.iter() {
-                    egui::Frame::NONE
-                        .fill(p.bg_surface)
-                        .corner_radius(CornerRadius::same(8))
-                        .stroke(Stroke::new(1.0, p.border_subtle))
-                        .inner_margin(egui::Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} copies  |  {} each  |  {} wasted",
-                                        g.items.len(),
-                                        format_size(g.size, false),
-                                        format_size(g.wasted_bytes, false)
-                                    ))
-                                    .size(12.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                                );
-                                if let Some(h) = &g.hash_hex {
-                                    let lbl = if h.contains(':') || h == "fuzzy-name" {
-                                        h.clone()
-                                    } else {
-                                        format!("blake3:{h}")
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(lbl)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(p.text_muted),
-                                    );
-                                }
-                            });
-                            ui.add_space(4.0);
-                            for item in &g.items {
-                                let full = join_parent_name(&item.parent_path, &item.name);
-                                ui.horizontal(|ui| {
-                                    paint_typed_entry_icon(ui, &item.name, false);
-                                    ui.label(
-                                        egui::RichText::new(&full)
-                                            .size(12.0)
-                                            .color(p.text_secondary),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .small_button(loc.tr("details.delete", "Delete"))
-                                                .clicked()
-                                            {
-                                                self.delete_targets =
-                                                    vec![(full.clone(), item.name.clone())];
-                                            }
-                                            if ui
-                                                .small_button(loc.tr(
-                                                    "details.reveal",
-                                                    "Show in File Explorer",
-                                                ))
-                                                .clicked()
-                                            {
-                                                shell::reveal_in_explorer(&full);
-                                            }
-                                            if ui
-                                                .small_button(loc.tr("details.open", "Open"))
-                                                .clicked()
-                                            {
-                                                shell::open_item(&full);
-                                            }
-                                        },
-                                    );
-                                });
-                            }
-                        });
-                    ui.add_space(6.0);
-                }
-            });
-    }
-
     fn render_dialogs(&mut self, ctx: &egui::Context) {
         let p = self.pal;
         let loc = Arc::clone(&self.locale);
@@ -4283,171 +3531,7 @@ impl SearchApp {
             }
         }
 
-        if let Some(mut batch) = self.batch_rename.take() {
-            let mut close = false;
-            let mut commit = false;
-            let preview_names = compute_batch_rename_preview(&batch);
-            let mut open = true;
-
-            egui::Window::new(loc.tr_fmt(
-                "dialog.batch_rename.title",
-                "Batch Rename ({count} items)",
-                &[("count", &batch.items.len().to_string())],
-            ))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size(Vec2::new(620.0, 420.0))
-            .show(ctx, |ui| {
-                egui::Grid::new("batch_rename_grid")
-                    .num_columns(4)
-                    .spacing([8.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label(loc.tr("dialog.batch_rename.find", "Find:"));
-                        ui.add(egui::TextEdit::singleline(&mut batch.find).desired_width(170.0));
-                        ui.label(loc.tr("dialog.batch_rename.replace", "Replace:"));
-                        ui.add(egui::TextEdit::singleline(&mut batch.replace).desired_width(170.0));
-                        ui.end_row();
-
-                        ui.label(loc.tr("dialog.batch_rename.prefix", "Prefix:"));
-                        ui.add(egui::TextEdit::singleline(&mut batch.prefix).desired_width(170.0));
-                        ui.label(loc.tr(
-                            "dialog.batch_rename.suffix",
-                            "Suffix (before ext):",
-                        ));
-                        ui.add(egui::TextEdit::singleline(&mut batch.suffix).desired_width(170.0));
-                        ui.end_row();
-                    });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.checkbox(
-                        &mut batch.use_regex,
-                        loc.tr("dialog.batch_rename.regex", "Use regex"),
-                    );
-                    ui.separator();
-                    ui.label(loc.tr("dialog.batch_rename.case", "Case:"));
-                    for (mode, lbl) in [
-                        (
-                            RenameCaseMode::Keep,
-                            loc.tr("dialog.batch_rename.case_keep", "Keep"),
-                        ),
-                        (
-                            RenameCaseMode::Lower,
-                            loc.tr("dialog.batch_rename.case_lower", "lower"),
-                        ),
-                        (
-                            RenameCaseMode::Upper,
-                            loc.tr("dialog.batch_rename.case_upper", "UPPER"),
-                        ),
-                    ] {
-                        let active = batch.case_mode == mode;
-                        if ui.add(toggle_pill(lbl, active, p)).clicked() {
-                            batch.case_mode = mode;
-                        }
-                    }
-                    ui.separator();
-                    ui.label(loc.tr("dialog.batch_rename.start", "{n} start:"));
-                    ui.add(egui::DragValue::new(&mut batch.counter_start).range(0..=999_999));
-                    ui.label(loc.tr("dialog.batch_rename.pad", "pad:"));
-                    ui.add(egui::DragValue::new(&mut batch.counter_pad).range(1..=6));
-                });
-                ui.label(
-                    egui::RichText::new(loc.tr(
-                        "dialog.batch_rename.tip",
-                        "Tip: use {n} in Replace/Prefix/Suffix for sequential numbering (e.g. photo_{n}).",
-                    ))
-                    .size(11.5)
-                    .color(p.text_muted),
-                );
-                ui.separator();
-                egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                    egui::Grid::new("batch_rename_preview")
-                        .num_columns(2)
-                        .spacing([18.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(loc.tr(
-                                    "dialog.batch_rename.col_current",
-                                    "Current Name",
-                                ))
-                                .strong()
-                                .size(11.5),
-                            );
-                            ui.label(
-                                egui::RichText::new(loc.tr(
-                                    "dialog.batch_rename.col_new",
-                                    "New Name",
-                                ))
-                                .strong()
-                                .size(11.5),
-                            );
-                            ui.end_row();
-                            for ((_, old_name), new_name) in batch.items.iter().zip(preview_names.iter()) {
-                                ui.label(egui::RichText::new(old_name).size(11.5).color(p.text_secondary));
-                                let changed = old_name != new_name;
-                                ui.label(
-                                    egui::RichText::new(new_name)
-                                        .size(11.5)
-                                        .color(if changed { p.accent_blue } else { p.text_muted }),
-                                );
-                                ui.end_row();
-                            }
-                        });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(loc.tr("dialog.batch_rename.apply", "Apply Batch Rename"))
-                        .clicked()
-                    {
-                        commit = true;
-                    }
-                    if ui.button(loc.tr("dialog.common.cancel", "Cancel")).clicked() {
-                        close = true;
-                    }
-                });
-            });
-
-            if commit {
-                let mut undo_ops = Vec::new();
-                let mut renamed = 0usize;
-                let mut failed = 0usize;
-                for ((old_full, old_name), new_name) in batch.items.iter().zip(preview_names.into_iter()) {
-                    if old_name == &new_name {
-                        continue;
-                    }
-                    match shell::rename_item(old_full, &new_name) {
-                        Ok(new_full) => {
-                            renamed += 1;
-                            undo_ops.push((new_full, old_name.clone()));
-                        }
-                        Err(_) => failed += 1,
-                    }
-                }
-                if !undo_ops.is_empty() {
-                    self.rename_undo_stack.push(undo_ops);
-                }
-                if failed == 0 {
-                    self.set_toast(loc.tr_fmt(
-                        "toast.batch_renamed",
-                        "Batch renamed {count} item(s) (Ctrl+Z to undo)",
-                        &[("count", &renamed.to_string())],
-                    ));
-                } else {
-                    self.set_toast(loc.tr_fmt(
-                        "toast.batch_renamed_partial",
-                        "Batch renamed {done} item(s), {failed} failed",
-                        &[
-                            ("done", &renamed.to_string()),
-                            ("failed", &failed.to_string()),
-                        ],
-                    ));
-                }
-                self.dispatch_fetch(self.cached_offset);
-            } else if !close && open {
-                self.batch_rename = Some(batch);
-            }
-        }
+        self.render_batch_rename_dialog(ctx, &loc);
 
         if !self.delete_targets.is_empty() {
             let targets = self.delete_targets.clone();
@@ -4615,521 +3699,7 @@ impl SearchApp {
             }
         }
 
-        if self.show_options_dialog {
-            let mut open = self.show_options_dialog;
-            let mut save_cfg = false;
-            egui::Window::new(loc.tr("header.options", "Options"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .fixed_size(Vec2::new(500.0, 480.0))
-                .show(ctx, |ui| {
-                    ui.label(
-                        egui::RichText::new(loc.tr("options.appearance", "Appearance & Window"))
-                            .strong()
-                            .size(12.5),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(loc.tr("options.theme_label", "Theme:"));
-                        for kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::Classic] {
-                            let active = self.config.theme == kind;
-                            if ui.add(toggle_pill(kind.label(), active, p)).clicked() {
-                                self.set_theme(ctx, kind);
-                            }
-                        }
-                        let mut top = self.config.always_on_top;
-                        if ui
-                            .checkbox(&mut top, loc.tr("options.always_on_top", "Always on top"))
-                            .changed()
-                        {
-                            self.set_always_on_top(ctx, top);
-                        }
-                    });
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(loc.tr("options.language_label", "Language:"));
-                        let cur_lang_lbl = self
-                            .available_locales
-                            .iter()
-                            .find(|(c, _)| *c == self.config.language)
-                            .map(|(_, n)| n.clone())
-                            .unwrap_or_else(|| self.locale.display_name.clone());
-                        let mut picked_lang = self.config.language.clone();
-                        egui::ComboBox::from_id_salt("options_lang_combo")
-                            .selected_text(cur_lang_lbl)
-                            .width(150.0)
-                            .show_ui(ui, |ui| {
-                                for (code, disp) in &self.available_locales {
-                                    ui.selectable_value(&mut picked_lang, code.clone(), disp);
-                                }
-                            });
-                        if picked_lang != self.config.language {
-                            self.config.language = picked_lang.clone();
-                            self.locale = Arc::new(LocaleCatalog::load(&picked_lang));
-                            save_cfg = true;
-                        }
-                        if ui.small_button(loc.tr("du.refresh", "Refresh")).clicked() {
-                            self.available_locales = LocaleCatalog::discover_available();
-                            self.locale = Arc::new(LocaleCatalog::load(&self.config.language));
-                        }
-                    });
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(loc.tr("options.hotkey_label", "Global toggle hotkey:"));
-                        let mut hk = self.config.hotkey;
-                        egui::ComboBox::from_id_salt("options_hotkey_combo")
-                            .selected_text(hk.label())
-                            .width(150.0)
-                            .show_ui(ui, |ui| {
-                                for choice in HotkeyChoice::ALL {
-                                    ui.selectable_value(&mut hk, choice, choice.label());
-                                }
-                            });
-                        if hk != self.config.hotkey {
-                            self.config.hotkey = hk;
-                            self.tray_host.rebind_hotkey(hk);
-                            save_cfg = true;
-                        }
-                        if self.tray_host.is_hotkey_registered() {
-                            ui.label(
-                                egui::RichText::new(loc.tr("options.hotkey_ok", "Registered"))
-                                    .size(11.5)
-                                    .color(p.status_ok),
-                            );
-                        } else {
-                            ui.label(
-                                egui::RichText::new(loc.tr(
-                                    "options.hotkey_conflict",
-                                    "In use by another app",
-                                ))
-                                .size(11.5)
-                                .color(p.status_err),
-                            );
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(loc.tr(
-                                "options.includes.title",
-                                "Custom Include Folders (Non-NTFS / Network / Shares)",
-                            ))
-                            .strong()
-                            .size(12.5),
-                        );
-                        if self.includes_loading {
-                            ui.label(
-                                egui::RichText::new(loc.tr("options.includes.syncing", "Syncing..."))
-                                    .size(11.5)
-                                    .color(p.accent_blue),
-                            );
-                        }
-                    });
-                    if self.is_standalone_walk {
-                        ui.label(
-                            egui::RichText::new(loc.tr(
-                                "options.includes.requires_service",
-                                "Custom includes require running with the background service.",
-                            ))
-                            .size(11.5)
-                            .color(p.text_muted),
-                        );
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.new_include_draft)
-                                    .desired_width(350.0)
-                                    .hint_text(loc.tr(
-                                        "options.includes.hint",
-                                        r"e.g. Z:\SharedDocs or D:\Archive",
-                                    )),
-                            );
-                            if ui
-                                .button(loc.tr("options.includes.add", "Add Folder"))
-                                .clicked()
-                            {
-                                let p_str = self.new_include_draft.trim().to_string();
-                                if !p_str.is_empty() && !self.include_paths.contains(&p_str) {
-                                    let mut next = self.include_paths.clone();
-                                    next.push(p_str);
-                                    self.new_include_draft.clear();
-                                    self.dispatch_set_includes(next);
-                                }
-                            }
-                        });
-                        egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
-                            if self.include_paths.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(loc.tr(
-                                        "options.includes.empty",
-                                        "All fixed local drives are already indexed automatically.",
-                                    ))
-                                    .size(11.5)
-                                    .color(p.text_muted),
-                                );
-                            }
-                            let mut rem_idx = None;
-                            for (i, path_s) in self.include_paths.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(path_s).monospace().size(12.0));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .small_button(loc.tr("dialog.common.remove", "Remove"))
-                                                .clicked()
-                                            {
-                                                rem_idx = Some(i);
-                                            }
-                                        },
-                                    );
-                                });
-                            }
-                            if let Some(i) = rem_idx {
-                                let mut next = self.include_paths.clone();
-                                next.remove(i);
-                                self.dispatch_set_includes(next);
-                            }
-                        });
-                    }
-
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(loc.tr(
-                            "options.servers.title",
-                            "Built-in HTTP / JSON LAN Search Server",
-                        ))
-                        .strong()
-                        .size(12.5),
-                    );
-                    if self.is_standalone_walk {
-                        ui.label(
-                            egui::RichText::new(loc.tr(
-                                "options.servers.requires_service",
-                                "HTTP server requires running with the background service.",
-                            ))
-                            .size(11.5)
-                            .color(p.text_muted),
-                        );
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(
-                                &mut self.http_enabled,
-                                loc.tr("options.servers.enable_http", "Enable HTTP Server"),
-                            );
-                            ui.label(loc.tr("options.servers.bind", "Bind:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.http_bind_addr)
-                                    .desired_width(145.0),
-                            );
-                            if ui.button(loc.tr("dialog.common.apply", "Apply")).clicked() {
-                                let en = self.http_enabled;
-                                let addr = self.http_bind_addr.clone();
-                                self.dispatch_set_http_config(en, addr);
-                            }
-                            let dot_col = if self.http_running {
-                                p.status_ok
-                            } else {
-                                p.text_muted
-                            };
-                            ui.label(
-                                egui::RichText::new(if self.http_running {
-                                    loc.tr("options.servers.running", "Running")
-                                } else {
-                                    loc.tr("options.servers.off", "Off")
-                                })
-                                .size(11.5)
-                                .color(dot_col),
-                            );
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.checkbox(
-                                &mut self.etp_enabled,
-                                loc.tr("options.servers.enable_etp", "Enable ETP/FTP Server"),
-                            );
-                            ui.label(loc.tr("options.servers.bind", "Bind:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.etp_bind_addr)
-                                    .desired_width(145.0),
-                            );
-                            if ui.button(loc.tr("dialog.common.apply", "Apply")).clicked() {
-                                let en = self.etp_enabled;
-                                let addr = self.etp_bind_addr.clone();
-                                self.dispatch_set_etp_config(en, addr);
-                            }
-                            let dot_col = if self.etp_running {
-                                p.status_ok
-                            } else {
-                                p.text_muted
-                            };
-                            ui.label(
-                                egui::RichText::new(if self.etp_running {
-                                    loc.tr("options.servers.running", "Running")
-                                } else {
-                                    loc.tr("options.servers.off", "Off")
-                                })
-                                .size(11.5)
-                                .color(dot_col),
-                            );
-                        });
-                    }
-
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(loc.tr(
-                                "options.content.title",
-                                "Fast Content Index Folders (Trigram Index for content:)",
-                            ))
-                            .strong()
-                            .size(12.5),
-                        );
-                        if self.content_roots_loading {
-                            ui.label(
-                                egui::RichText::new(loc.tr(
-                                    "options.content.building",
-                                    "Building...",
-                                ))
-                                .size(11.5)
-                                .color(p.accent_blue),
-                            );
-                        } else if self.content_indexed_files > 0 {
-                            ui.label(
-                                egui::RichText::new(loc.tr_fmt(
-                                    "options.content.files_count",
-                                    "{count} text files indexed",
-                                    &[(
-                                        "count",
-                                        &format_thousands(self.content_indexed_files),
-                                    )],
-                                ))
-                                .size(11.5)
-                                .color(p.status_ok),
-                            );
-                        }
-                    });
-                    if self.is_standalone_walk {
-                        ui.label(
-                            egui::RichText::new(loc.tr(
-                                "options.content.requires_service",
-                                "Fast trigram content indexing requires the background service.",
-                            ))
-                            .size(11.5)
-                            .color(p.text_muted),
-                        );
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.new_content_root_draft)
-                                    .desired_width(300.0)
-                                    .hint_text(loc.tr(
-                                        "options.content.hint",
-                                        r"e.g. H:\Programming\Main Projects",
-                                    )),
-                            );
-                            if ui
-                                .button(loc.tr("options.includes.add", "Add Folder"))
-                                .clicked()
-                            {
-                                let p_str = self.new_content_root_draft.trim().to_string();
-                                if !p_str.is_empty() && !self.content_root_paths.contains(&p_str) {
-                                    let mut next = self.content_root_paths.clone();
-                                    next.push(p_str);
-                                    self.new_content_root_draft.clear();
-                                    self.dispatch_set_content_roots(next);
-                                }
-                            }
-                            if ui
-                                .button(loc.tr("options.content.rebuild", "Rebuild"))
-                                .clicked()
-                            {
-                                let next = self.content_root_paths.clone();
-                                self.dispatch_set_content_roots(next);
-                            }
-                        });
-                        egui::ScrollArea::vertical()
-                            .id_salt("opt_content_roots_scroll")
-                            .max_height(80.0)
-                            .show(ui, |ui| {
-                                if self.content_root_paths.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new(loc.tr(
-                                            "options.content.empty",
-                                            "No scoped content folders configured (content: scans files on demand).",
-                                        ))
-                                        .size(11.5)
-                                        .color(p.text_muted),
-                                    );
-                                }
-                                let mut rem_idx = None;
-                                for (i, path_s) in self.content_root_paths.iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(path_s).monospace().size(11.5));
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .small_button(loc.tr("dialog.common.remove", "Remove"))
-                                                    .clicked()
-                                                {
-                                                    rem_idx = Some(i);
-                                                }
-                                            },
-                                        );
-                                    });
-                                }
-                                if let Some(i) = rem_idx {
-                                    let mut next = self.content_root_paths.clone();
-                                    next.remove(i);
-                                    self.dispatch_set_content_roots(next);
-                                }
-                            });
-                    }
-
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        save_cfg |= ui
-                            .checkbox(
-                                &mut self.config.show_ext_col,
-                                loc.tr("table.col.ext", "Ext"),
-                            )
-                            .changed();
-                        save_cfg |= ui
-                            .checkbox(
-                                &mut self.config.show_attr_col,
-                                loc.tr("table.col.attr", "Attr"),
-                            )
-                            .changed();
-                        save_cfg |= ui
-                            .checkbox(
-                                &mut self.config.show_pathlen_col,
-                                loc.tr("table.col.path_len", "Path Len"),
-                            )
-                            .changed();
-                        save_cfg |= ui
-                            .checkbox(
-                                &mut self.config.show_size_col,
-                                loc.tr("table.col.size", "Size"),
-                            )
-                            .changed();
-                        save_cfg |= ui
-                            .checkbox(
-                                &mut self.config.show_mod_col,
-                                loc.tr("details.modified", "Modified"),
-                            )
-                            .changed();
-                        ui.add_space(8.0);
-                        ui.label(loc.tr("options.unit_label", "Unit:"));
-                        egui::ComboBox::from_id_salt("opt_size_unit")
-                            .selected_text(self.config.size_unit.label())
-                            .width(120.0)
-                            .show_ui(ui, |ui| {
-                                for unit in SizeDisplayUnit::ALL {
-                                    if ui
-                                        .selectable_value(&mut self.config.size_unit, unit, unit.label())
-                                        .changed()
-                                    {
-                                        save_cfg = true;
-                                    }
-                                }
-                            });
-                    });
-                    #[cfg(windows)]
-                    {
-                        ui.add_space(6.0);
-                        let mut ctx_en = self.explorer_menu_enabled;
-                        if ui
-                            .checkbox(
-                                &mut ctx_en,
-                                loc.tr(
-                                    "options.explorer_menu",
-                                    "Add \"Search with Anything\" to Windows Explorer folder context menu",
-                                ),
-                            )
-                            .changed()
-                        {
-                            match shell::set_explorer_menu_enabled(ctx_en) {
-                                Ok(()) => {
-                                    self.explorer_menu_enabled = ctx_en;
-                                    self.set_toast(if ctx_en {
-                                        loc.tr(
-                                            "toast.explorer_added",
-                                            "Added Explorer context menu entry",
-                                        )
-                                        .to_owned()
-                                    } else {
-                                        loc.tr(
-                                            "toast.explorer_removed",
-                                            "Removed Explorer context menu entry",
-                                        )
-                                        .to_owned()
-                                    });
-                                }
-                                Err(e) => {
-                                    self.set_toast(loc.tr_fmt(
-                                        "toast.explorer_error",
-                                        "Explorer menu error: {error}",
-                                        &[("error", &e)],
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    if AppConfig::is_portable() {
-                        ui.label(
-                            egui::RichText::new(loc.tr(
-                                "options.portable_active",
-                                "Portable Mode active (saving config.ini next to executable)",
-                            ))
-                            .size(11.0)
-                            .color(p.status_ok),
-                        );
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(loc.tr("options.manage_excludes", "Manage Excludes..."))
-                            .clicked()
-                        {
-                            self.show_excludes_dialog = true;
-                        }
-                        if ui
-                            .button(loc.tr(
-                                "options.manage_filters",
-                                "Manage Custom Filters...",
-                            ))
-                            .clicked()
-                        {
-                            self.show_custom_filters_dialog = true;
-                        }
-                        if ui
-                            .button(loc.tr("options.manage_bookmarks", "Manage Bookmarks..."))
-                            .clicked()
-                        {
-                            self.show_bookmarks_dialog = true;
-                        }
-                    });
-                });
-            if !open {
-                self.show_options_dialog = false;
-            }
-            if save_cfg {
-                self.config.save();
-            }
-        }
+        self.render_options_dialog(ctx, &loc);
 
         if self.show_export_dialog {
             let mut open = self.show_export_dialog;
@@ -5262,209 +3832,8 @@ impl SearchApp {
             }
         }
 
-        if self.show_help_dialog {
-            let mut open = self.show_help_dialog;
-            egui::Window::new(loc.tr(
-                "help.title",
-                "Help: Keyboard Shortcuts & Query Syntax",
-            ))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size(Vec2::new(560.0, 440.0))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(loc.tr(
-                            "help.shortcuts_title",
-                            "Keyboard Navigation & Shortcuts",
-                        ))
-                        .strong()
-                        .size(13.0),
-                    );
-                    ui.add_space(4.0);
-                    egui::Grid::new("help_shortcuts_grid")
-                        .num_columns(2)
-                        .spacing([20.0, 4.0])
-                        .show(ui, |ui| {
-                            for (k, v) in [
-                                (self.config.hotkey.label(), loc.tr("help.shortcut.toggle", "Show / Hide Anything globally")),
-                                ("Ctrl+L / Ctrl+F", loc.tr("help.shortcut.focus", "Focus search box")),
-                                ("Ctrl+T / Ctrl+W", loc.tr("help.shortcut.tabs", "New search tab / Close current tab")),
-                                ("Down (in search)", loc.tr("help.shortcut.down_focus", "Move focus into results table")),
-                                ("Up / Down / PgUp / PgDn", loc.tr("help.shortcut.nav", "Navigate rows (Shift+Arrows range select)")),
-                                ("Home / End", loc.tr("help.shortcut.home_end", "Jump to top / bottom result")),
-                                ("Ctrl+A / Ctrl+Shift+A", loc.tr("help.shortcut.select_all", "Select all loaded rows")),
-                                ("Enter / Ctrl+Enter", loc.tr("help.shortcut.open", "Open selected item / Open folder in Explorer")),
-                                ("Ctrl+C / Ctrl+Shift+C", loc.tr("help.shortcut.copy", "Copy selected file(s) / Copy full path(s)")),
-                                ("F2 / Ctrl+Z / Del", loc.tr("help.shortcut.rename_del", "Rename or Batch Rename / Undo rename / Recycle Bin")),
-                                ("Ctrl+I / Ctrl+U / Ctrl+R", loc.tr("help.shortcut.modes", "Toggle Match Case / Match Path / Regex")),
-                                ("Ctrl+B", loc.tr("help.shortcut.word", "Toggle Whole Word match")),
-                                ("Ctrl+D / Ctrl+Shift+B", loc.tr("help.shortcut.bookmarks", "Add bookmark / Organize bookmarks")),
-                                ("Ctrl+Shift+F", loc.tr("help.shortcut.filters", "Organize custom filter pills")),
-                                ("Ctrl+S / Ctrl+O", loc.tr("help.shortcut.export_efu", "Export ALL matches / Open .efu File List")),
-                                ("Alt+P", loc.tr("help.shortcut.preview", "Toggle Details & Preview pane")),
-                                ("Ctrl+P", loc.tr("help.shortcut.options", "Open Options (Theme, Hotkey, Include folders)")),
-                                ("F5 / Esc / F1", loc.tr("help.shortcut.refresh", "Refresh / Clear filters or close / Toggle this Help")),
-                            ] {
-                                ui.label(egui::RichText::new(k).monospace().size(11.5));
-                                ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
-                                ui.end_row();
-                            }
-                        });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(loc.tr("help.syntax_title", "Search Query Syntax"))
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.add_space(4.0);
-                    egui::Grid::new("help_syntax_grid")
-                        .num_columns(2)
-                        .spacing([20.0, 4.0])
-                        .show(ui, |ui| {
-                            for (k, v) in [
-                                ("foo bar | baz !tmp", loc.tr("help.syntax.bool", "AND (space), OR (|), NOT (!), grouping (...)")),
-                                ("ext:rs;toml;pdf", loc.tr("help.syntax.ext", "Match one or more file extensions")),
-                                ("size:>50mb  size:>1pb", loc.tr("help.syntax.size", "Size filter (b, kb..eb, pib/eib, bit/kbit..ebit)")),
-                                ("dm:today  dm:2026-01-01", loc.tr("help.syntax.dm", "Modified date (today, yesterday, thisweek, YYYY-MM-DD)")),
-                                ("path:projects", loc.tr("help.syntax.path", "Match substring in full path")),
-                                ("file: / dir:", loc.tr("help.syntax.file_dir", "Match files only / folders only")),
-                                ("fuzzy:query", loc.tr("help.syntax.fuzzy", "Fuzzy match (or toggle Fuzzy pill)")),
-                                ("regex:^lib_.*\\.rs$", loc.tr("help.syntax.regex", "Regular expression match")),
-                                ("ww:main  case:README", loc.tr("help.syntax.ww_case", "Inline whole-word / case-sensitive term")),
-                                ("content:\"TODO\"", loc.tr("help.syntax.content", "Search UTF-8 / UTF-16 file contents (<= 32 MB, skips cloud files)")),
-                                ("width:>=1920 height:1080", loc.tr("help.syntax.dims", "Image dimensions (PNG, JPEG, GIF, BMP, WebP)")),
-                                ("empty: / childcount:>10", loc.tr("help.syntax.empty_cc", "Empty folders/files or immediate folder child count")),
-                                ("depth:<=3 / attrib:h", loc.tr("help.syntax.depth_attrib", "Folder hierarchy depth or hidden/system/dir flags")),
-                            ] {
-                                ui.label(egui::RichText::new(k).monospace().size(11.5));
-                                ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
-                                ui.end_row();
-                            }
-                        });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(loc.tr("help.about_title", "About & License"))
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Anything v{} ({}) — GNU GPLv3",
-                            env!("CARGO_PKG_VERSION"),
-                            APP_ID,
-                        ))
-                        .size(11.5)
-                        .color(p.text_primary),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "Copyright (C) 2026 HrshD1eux <hrshd1eux@proton.me>. All rights reserved. Licensed under GNU GPL v3.0.",
-                        )
-                        .size(11.0)
-                        .color(p.text_muted),
-                    );
-                });
-            });
-            if !open {
-                self.show_help_dialog = false;
-            }
-        }
-
-        if self.show_status_dialog {
-            let mut open = self.show_status_dialog;
-            egui::Window::new(loc.tr(
-                "dialog.status.title",
-                "Index Status & Query Reference",
-            ))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size(Vec2::new(450.0, 360.0))
-            .show(ctx, |ui| {
-                if let Some(info) = &self.daemon_status {
-                    if let Some(err) = &info.error {
-                        ui.label(egui::RichText::new(err).color(p.status_err));
-                    } else {
-                        egui::Grid::new("status_grid")
-                            .num_columns(2)
-                            .spacing([16.0, 5.0])
-                            .show(ui, |ui| {
-                                ui.label(loc.tr("dialog.status.indexed", "Indexed Objects:"));
-                                ui.label(format_thousands(info.total_indexed));
-                                ui.end_row();
-                                ui.label(loc.tr("dialog.status.volumes", "Volumes:"));
-                                ui.label(if info.volumes.is_empty() {
-                                    "-".into()
-                                } else {
-                                    info.volumes.join(", ")
-                                });
-                                ui.end_row();
-                                ui.label(loc.tr("dialog.status.memory", "Index Memory:"));
-                                ui.label(format!("{:.1} MB", info.memory_mb));
-                                ui.end_row();
-                                ui.label(loc.tr("dialog.status.revision", "Revision:"));
-                                ui.label(info.revision.to_string());
-                                ui.end_row();
-                                ui.label(loc.tr("dialog.status.state", "State:"));
-                                ui.label(if info.indexing {
-                                    loc.tr("dialog.status.scanning", "Scanning")
-                                } else {
-                                    loc.tr("dialog.status.ready", "Ready")
-                                });
-                                ui.end_row();
-                            });
-                    }
-                }
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                egui::Grid::new("syntax_ref")
-                    .num_columns(2)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        for (k, v) in [
-                            ("ext:rs;toml", loc.tr("help.syntax.ext", "Match one or more file extensions")),
-                            ("size:>50mb", loc.tr("help.syntax.size", "Size filter (b, kb..eb, pib/eib, bit/kbit..ebit)")),
-                            ("dm:today", loc.tr("help.syntax.dm", "Modified date (today, yesterday, thisweek, YYYY-MM-DD)")),
-                            ("fuzzy:main", loc.tr("help.syntax.fuzzy", "Fuzzy match (or toggle Fuzzy pill)")),
-                            ("content:\"TODO\"", loc.tr("help.syntax.content", "Search UTF-8 / UTF-16 file contents (<= 32 MB, skips cloud files)")),
-                            ("regex:^lib", loc.tr("help.syntax.regex", "Regular expression match")),
-                            ("Ctrl+D / F2 / Del", loc.tr("help.shortcut.rename_del", "Rename or Batch Rename / Undo rename / Recycle Bin")),
-                            ("Ctrl+C / Drag", loc.tr("help.shortcut.copy", "Copy selected file(s) / Copy full path(s)")),
-                        ] {
-                            ui.label(egui::RichText::new(k).monospace().size(11.5));
-                            ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button(loc.tr("du.refresh", "Refresh")).clicked() {
-                        self.query_daemon_status();
-                    }
-                    if ui
-                        .button(loc.tr("dialog.status.hide_tray", "Hide to Tray"))
-                        .clicked()
-                    {
-                        self.window_visible = false;
-                        self.show_status_dialog = false;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                });
-            });
-            if !open {
-                self.show_status_dialog = false;
-            }
-        }
+        self.render_help_dialog(ctx, &loc);
+        self.render_status_dialog(ctx, &loc);
     }
 }
 
@@ -5607,7 +3976,7 @@ mod search_table_tests {
     }
 }
 
-fn toggle_pill(label: &str, active: bool, p: ThemePalette) -> egui::Button<'_> {
+pub(crate) fn toggle_pill(label: &str, active: bool, p: ThemePalette) -> egui::Button<'_> {
     egui::Button::new(
         egui::RichText::new(label)
             .size(12.0)
@@ -5740,7 +4109,7 @@ fn build_highlighted_job(
     job
 }
 
-fn format_thousands(n: usize) -> String {
+pub(crate) fn format_thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().rev().enumerate() {
@@ -6466,60 +4835,7 @@ fn export_rows_to_path(
     Ok(rows.len())
 }
 
-fn compute_batch_rename_preview(batch: &BatchRenameState) -> Vec<String> {
-    let re = if batch.use_regex && !batch.find.is_empty() {
-        RegexBuilder::new(&batch.find).build().ok()
-    } else {
-        None
-    };
-
-    batch
-        .items
-        .iter()
-        .enumerate()
-        .map(|(i, (_, orig))| {
-            let num = format!(
-                "{:0width$}",
-                batch.counter_start + i as u32,
-                width = batch.counter_pad
-            );
-            let repl = batch.replace.replace("{n}", &num);
-            let pref = batch.prefix.replace("{n}", &num);
-            let suff = batch.suffix.replace("{n}", &num);
-
-            let mut out = if let Some(ref r) = re {
-                r.replace_all(orig, repl.as_str()).into_owned()
-            } else if !batch.find.is_empty() {
-                orig.replace(&batch.find, &repl)
-            } else {
-                orig.clone()
-            };
-
-            if !pref.is_empty() {
-                out = format!("{pref}{out}");
-            }
-            if !suff.is_empty() {
-                if let Some(dot) = out.rfind('.') {
-                    if dot > 0 {
-                        let (stem, ext) = out.split_at(dot);
-                        out = format!("{stem}{suff}{ext}");
-                    } else {
-                        out.push_str(&suff);
-                    }
-                } else {
-                    out.push_str(&suff);
-                }
-            }
-            match batch.case_mode {
-                RenameCaseMode::Keep => out,
-                RenameCaseMode::Lower => out.to_lowercase(),
-                RenameCaseMode::Upper => out.to_uppercase(),
-            }
-        })
-        .collect()
-}
-
-fn join_parent_name(parent: &str, name: &str) -> String {
+pub(crate) fn join_parent_name(parent: &str, name: &str) -> String {
     if parent == "/" {
         format!("/{name}")
     } else if parent.ends_with('\\') || parent.ends_with('/') {

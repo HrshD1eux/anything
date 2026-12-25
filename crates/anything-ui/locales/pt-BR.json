@@ -253,7 +253,7 @@
   "help.syntax.depth_attrib": "Profundidade da pasta ou atributos hidden/system/dir",
   "dialog.status.title": "Status do índice",
   "dialog.status.indexed": "Objetos indexados:",
-  "dialog.status.volumes": "Volumes:",
+  "dialog.status.volumes": "Unidades:",
   "dialog.status.memory": "Memória do índice:",
   "dialog.status.revision": "Revisão:",
   "dialog.status.state": "Estado:",

@@ -109,7 +109,7 @@ jobs:
             dist/*.zip
 
   package-macos:
-    name: Package macOS (Setup + Portable)
+    name: Package macOS (arm64 + x86_64 Setup + Portable)
     needs: version-bump
     runs-on: macos-latest
 
@@ -125,13 +125,15 @@ jobs:
       - name: Run macOS tests
         run: cargo test --workspace
 
-      - name: Build & sign macOS .dmg, .pkg, and portable archives
+      - name: Build & sign macOS arm64 and x86_64 .dmg, .pkg, and portable archives
         env:
           APP_ID: ${{ vars.APP_ID || 'com.hrshd1eux.anything' }}
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
           MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
-        run: bash ./scripts/package-macos.sh "${{ needs.version-bump.outputs.version }}"
+        run: |
+          RUST_TARGET=aarch64-apple-darwin bash ./scripts/package-macos.sh "${{ needs.version-bump.outputs.version }}"
+          RUST_TARGET=x86_64-apple-darwin bash ./scripts/package-macos.sh "${{ needs.version-bump.outputs.version }}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -143,9 +145,17 @@ jobs:
             dist/*.zip
 
   package-linux:
-    name: Package Linux (Setup + Portable)
+    name: Package Linux (${{ matrix.arch }} Setup + Portable)
     needs: version-bump
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - uses: actions/checkout@v4
@@ -179,7 +189,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-setup
+          name: linux-setup-${{ matrix.arch }}
           path: |
             dist/*.deb
             dist/*.tar.gz

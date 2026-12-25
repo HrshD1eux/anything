@@ -62,6 +62,16 @@ impl LocaleCatalog {
     }
 
     #[inline]
+    pub fn is_rtl(&self) -> bool {
+        if let Some(dir) = self.strings.get("_meta.direction") {
+            return dir.trim().eq_ignore_ascii_case("rtl");
+        }
+        let lc = self.code.to_ascii_lowercase();
+        let base = lc.split(['-', '_']).next().unwrap_or("");
+        matches!(base, "ar" | "he" | "fa" | "ur" | "ps" | "sd")
+    }
+
+    #[inline]
     pub fn tr<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
         self.strings
             .get(key)
@@ -303,5 +313,13 @@ mod tests {
             }
         }
         assert!(count >= 16, "expected >= 16 locale files, got {count}");
+    }
+
+    #[test]
+    fn arabic_locale_marks_rtl() {
+        let mut ar = LocaleCatalog::english();
+        ar.code = "ar".to_string();
+        assert!(ar.is_rtl());
+        assert!(!LocaleCatalog::english().is_rtl());
     }
 }
