@@ -1,6 +1,6 @@
 # Anything
 
-[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/anything/) [![Translate UI](https://img.shields.io/badge/Translate_UI-Web_Editor-2563eb)](https://hrshd1eux.github.io/anything/translate.html) [![Translation status](https://hosted.weblate.org/widget/anything/desktop-ui/svg-badge.svg)](https://hosted.weblate.org/engage/anything/)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/anything/) [![UI Languages: 16 Bundled](https://img.shields.io/badge/UI_Languages-16_Bundled-16a34a)](#translations) [![Translate UI](https://img.shields.io/badge/Translate_UI-Web_Editor-2563eb)](https://hrshd1eux.github.io/anything/translate.html) [![Translation status](https://hosted.weblate.org/widget/anything/desktop-ui/svg-badge.svg)](https://hosted.weblate.org/engage/anything/)
 
 Fast, open-source desktop file search, disk-usage analyzer, and duplicate finder written in Rust — inspired by classic instant NTFS desktop search utilities while adding integrated folder size analysis, content search, fuzzy matching, and `BLAKE3` duplicate verification.
 
@@ -146,9 +146,41 @@ cargo build --release --workspace
 
 ## Translations
 
-Anything uses **[Hosted Weblate](https://hosted.weblate.org/engage/anything/)** (alongside our zero-signup [web translation editor](https://hrshd1eux.github.io/anything/translate.html)) to manage UI translations under `crates/anything-ui/locales/`:
+Anything ships with **16 built-in UI languages** (`292 / 292` keys) under [`crates/anything-ui/locales/`](crates/anything-ui/locales) and uses **[Hosted Weblate](https://hosted.weblate.org/engage/anything/)** alongside our zero-signup **[web translation editor](https://hrshd1eux.github.io/anything/translate.html)** for ongoing updates and new languages:
+
+| Language | Native Name | Locale Code | Status |
+|---|---|---|---|
+| **English** | English | `en` | Source (292 / 292) |
+| **Arabic** | العربية | `ar` | 100% (292 / 292) |
+| **Chinese (Simplified)** | 简体中文 | `zh-CN` | 100% (292 / 292) |
+| **Chinese (Traditional)** | 繁體中文 | `zh-TW` | 100% (292 / 292) |
+| **French** | Français | `fr` | 100% (292 / 292) |
+| **German** | Deutsch | `de` | 100% (292 / 292) |
+| **Hindi** | हिन्दी | `hi` | 100% (292 / 292) |
+| **Indonesian** | Bahasa Indonesia | `id` | 100% (292 / 292) |
+| **Italian** | Italiano | `it` | 100% (292 / 292) |
+| **Japanese** | 日本語 | `ja` | 100% (292 / 292) |
+| **Korean** | 한국어 | `ko` | 100% (292 / 292) |
+| **Portuguese (Brazil)** | Português (Brasil) | `pt-BR` | 100% (292 / 292) |
+| **Russian** | Русский | `ru` | 100% (292 / 292) |
+| **Spanish** | Español | `es` | 100% (292 / 292) |
+| **Turkish** | Türkçe | `tr` | 100% (292 / 292) |
+| **Vietnamese** | Tiếng Việt | `vi` | 100% (292 / 292) |
 
 [![Translation status](https://hosted.weblate.org/widget/anything/desktop-ui/multi-auto.svg)](https://hosted.weblate.org/engage/anything/)
+
+---
+
+## Contributors & Thanks
+
+Thank you to everyone contributing code, bug reports, hardware benchmarks, and translations to **Anything**. Human contributors are ranked below by merged PRs, direct repository commits, and community engineering impact:
+
+| Rank | Contributor | Role | Verified Contributions | Highlights |
+|---|---|---|---|---|
+| **#1** | **[@HrshD1eux](https://github.com/HrshD1eux)** | Lead Maintainer & Author | 21 direct commits (plus release automation) | Core `$MFT` / USN / `FSEvents` / `inotify` engine, query/analysis/CLI/UI, packaging, docs, and initial 15 community locales |
+| **#2** | **[@sch401](https://github.com/sch401)** (Chao Song) | Top Community Contributor | 1 merged PR ([#4](https://github.com/HrshD1eux/anything/pull/4)), 3 issues ([#1](https://github.com/HrshD1eux/anything/issues/1), [#2](https://github.com/HrshD1eux/anything/issues/2), [#3](https://github.com/HrshD1eux/anything/issues/3)) | Compact search toolbar & end-preserving long paths ([PR #4](https://github.com/HrshD1eux/anything/pull/4)); CJK UTF-8 crash report ([#1](https://github.com/HrshD1eux/anything/issues/1)); real-drive latency benchmarks driving `CachedExcludeMask`, `empty_query_cache`, parallel top-K sorting & prefix narrowing ([#2](https://github.com/HrshD1eux/anything/issues/2)) |
+
+Want to join this list? Open a pull request, share hardware benchmarks/bug reports, or help refine translations on [Hosted Weblate](https://hosted.weblate.org/engage/anything/) / [translate.html](https://hrshd1eux.github.io/anything/translate.html) (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ---
 
