@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 PackageIdentifier: HrshD1eux.Anything
-PackageVersion: 0.7.0
+PackageVersion: 0.8.0
 PackageLocale: en-US
 Publisher: HrshD1eux
 PublisherUrl: https://hrshd1eux.github.io/anything/
@@ -22,6 +22,6 @@ Tags:
   - disk-usage
   - duplicate-finder
   - rust
-ReleaseNotesUrl: https://github.com/HrshD1eux/anything/releases/tag/v0.7.0
+ReleaseNotesUrl: https://github.com/HrshD1eux/anything/releases/tag/v0.8.0
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0
