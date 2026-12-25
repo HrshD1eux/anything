@@ -63,7 +63,7 @@ mod tests {
         assert_eq!(idx.parent_path(file), "C:\\Users");
         assert_eq!(
             idx.full_path(file),
-            std::path::PathBuf::from("C:\\Users").join("Notes.txt")
+            std::path::PathBuf::from("C:\\Users\\Notes.txt")
         );
         assert_eq!(idx.live_count, 3);
 
@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(idx.parent_path(file), "C:\\");
         assert_eq!(
             idx.full_path(file),
-            std::path::PathBuf::from("C:\\").join("Renamed.MD")
+            std::path::PathBuf::from("C:\\Renamed.MD")
         );
         assert_eq!(idx.ext_hashes[file as usize], hash_ext_str("md"));
 
