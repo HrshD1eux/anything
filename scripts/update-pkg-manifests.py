@@ -152,12 +152,10 @@ ManifestVersion: 1.9.0
         if cat_path.exists():
             txt = cat_path.read_text(encoding="utf-8")
             txt = re.sub(r'"version":\s*"[^"]+"', f'"version": "{ver}"', txt, count=1)
-            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/([^/\"]+?)(?:_?\d+\.\d+\.\d+)(_amd64\.deb)",
-                         rf"/releases/download/{tag}/\1{ver}\2", txt)
-            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/((?:Anything|anything)-)\d+\.\d+\.\d+",
+            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/((?:Anything|anything)[_-])\d+\.\d+\.\d+",
                          rf"/releases/download/{tag}/\g<1>{ver}", txt)
             txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/(SHA256SUMS\.txt(?:\.sig)?|signing-pub\.pem)",
-                         rf"/releases/download/{tag}/\1", txt)
+                         rf"/releases/download/{tag}/\g<1>", txt)
             cat_path.write_text(txt, encoding="utf-8")
             print(f"Updated {cat_path} -> {ver}")
 
