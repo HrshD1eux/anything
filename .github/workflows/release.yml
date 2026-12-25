@@ -232,8 +232,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --rebase --autostash origin main
           python3 scripts/update-pkg-manifests.py "${{ needs.version-bump.outputs.tag }}" release-assets/SHA256SUMS.txt
-          if ! git diff --quiet bucket Casks packaging/winget; then
-            git add bucket Casks packaging/winget
+          if ! git diff --quiet bucket Casks packaging/winget docs; then
+            git add bucket Casks packaging/winget docs
             git commit -m "chore(packages): update manifests for ${{ needs.version-bump.outputs.tag }} [skip ci]"
             git push origin HEAD:main
           fi

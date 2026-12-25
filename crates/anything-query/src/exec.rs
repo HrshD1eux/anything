@@ -592,7 +592,10 @@ fn execute_query_ids_in_memory_cap(
 ) -> Option<CachedQueryIds> {
     if !expr.has_fuzzy_pred()
         && max_cap < usize::MAX
-        && matches!(sort_field, SortField::Name | SortField::Size | SortField::Modified)
+        && matches!(
+            sort_field,
+            SortField::Name | SortField::Path | SortField::Size | SortField::Modified
+        )
         && collect_path_excludes(excludes).is_empty()
     {
         return collect_fast_topk_in_memory(
@@ -661,6 +664,56 @@ fn collect_fast_topk_in_memory(
     };
     let cmp_mod = |&a: &u32, &b: &u32| {
         let ord = index.modified_unix(a).cmp(&index.modified_unix(b));
+        if desc { ord.reverse() } else { ord }
+    };
+
+    // For SortField::Path, rank all live directory slots once in parallel into a flat O(1) table
+    // so parallel fold+reduce workers compare parent ranks without hashing or building full paths per item.
+    let dir_ranks: Vec<u32> = if sort_field == SortField::Path {
+        const DIR_CHUNK: usize = 65_536;
+        let d_chunks = (total + DIR_CHUNK - 1) / DIR_CHUNK;
+        let mut ranked_dirs: Vec<(u32, String)> = (0..d_chunks)
+            .into_par_iter()
+            .flat_map(|ci| {
+                let s = ci * DIR_CHUNK;
+                let e = (s + DIR_CHUNK).min(total);
+                let mut out = Vec::new();
+                for id in s..e {
+                    let flags = index.flags[id];
+                    if flags & FLAG_DIR != 0 && flags & FLAG_DELETED == 0 {
+                        let uid = id as u32;
+                        let path_str = to_lowercase_fast(&index.full_path(uid).to_string_lossy());
+                        out.push((uid, path_str));
+                    }
+                }
+                out
+            })
+            .collect();
+        ranked_dirs.par_sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        let mut ranks = vec![0u32; total];
+        for (rank, (uid, _)) in ranked_dirs.into_iter().enumerate() {
+            ranks[uid as usize] = (rank + 1) as u32;
+        }
+        ranks
+    } else {
+        Vec::new()
+    };
+    let cmp_path = |&a: &u32, &b: &u32| {
+        let pa = index.parents[a as usize];
+        let pb = index.parents[b as usize];
+        let ra = if pa == NO_PARENT {
+            0
+        } else {
+            dir_ranks.get(pa as usize).copied().unwrap_or(0)
+        };
+        let rb = if pb == NO_PARENT {
+            0
+        } else {
+            dir_ranks.get(pb as usize).copied().unwrap_or(0)
+        };
+        let ord = ra
+            .cmp(&rb)
+            .then_with(|| cmp_str_ci(index.name(a), index.name(b)));
         if desc { ord.reverse() } else { ord }
     };
 
@@ -739,9 +792,9 @@ fn collect_fast_topk_in_memory(
 
     let (total_hits, matched_ids) = match sort_field {
         SortField::Name => fold_reduce(&cmp_name)?,
+        SortField::Path => fold_reduce(&cmp_path)?,
         SortField::Size => fold_reduce(&cmp_size)?,
         SortField::Modified => fold_reduce(&cmp_mod)?,
-        SortField::Path => unreachable!(),
     };
 
     Some(CachedQueryIds {
@@ -818,30 +871,6 @@ fn collect_scored_ids_in_memory(
     }
 
     Some(scored_ids)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_sort_cached(
-    index: &SearchIndex,
-    scored_ids: Vec<(u32, u32)>,
-    expr: &QueryExpr,
-    highlight_terms: Vec<String>,
-    sort_field: SortField,
-    sort_dir: SortDir,
-    t0: Instant,
-    cancel: Option<&AtomicBool>,
-) -> Option<CachedQueryIds> {
-    finish_sort_cached_cap(
-        index,
-        scored_ids,
-        expr,
-        highlight_terms,
-        sort_field,
-        sort_dir,
-        MAX_DISPLAY_HITS,
-        t0,
-        cancel,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2279,5 +2308,47 @@ mod tests {
 
         assert_eq!(rep_narrowed.total_hits, 2);
         assert_eq!(rep_narrowed.matched_ids, rep_full.matched_ids);
+    }
+
+    #[test]
+    fn fast_topk_path_sort_matches_uncapped_path_sort() {
+        let mut idx = build_sample_index();
+        let root_id = 0u32;
+        let dir_z = idx.insert_entry(0, Some(700), root_id, "z_folder", 0, 1000, FLAG_DIR);
+        let dir_a = idx.insert_entry(0, Some(701), root_id, "a_folder", 0, 1000, FLAG_DIR);
+        idx.insert_entry(0, Some(702), dir_z, "item_z.txt", 10, 1000, 0);
+        idx.insert_entry(0, Some(703), dir_a, "item_a.txt", 20, 1000, 0);
+        idx.insert_entry(0, Some(704), dir_a, "item_b.txt", 30, 1000, 0);
+
+        let expr = parse_query_with_options("", 0, false, SearchModes::default());
+        for dir in [SortDir::Asc, SortDir::Desc] {
+            let uncapped = execute_query_ids_in_memory_cap(
+                &idx,
+                &expr,
+                Vec::new(),
+                &[],
+                SortField::Path,
+                dir,
+                usize::MAX,
+                Instant::now(),
+                None,
+            )
+            .unwrap();
+            let capped = execute_query_ids_in_memory_cap(
+                &idx,
+                &expr,
+                Vec::new(),
+                &[],
+                SortField::Path,
+                dir,
+                4,
+                Instant::now(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(capped.total_hits, uncapped.total_hits);
+            assert_eq!(capped.matched_ids.len(), 4);
+            assert_eq!(capped.matched_ids, uncapped.matched_ids[..4]);
+        }
     }
 }

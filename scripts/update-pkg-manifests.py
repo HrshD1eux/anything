@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import re
 from pathlib import Path
 
 
@@ -141,6 +143,48 @@ ManifestVersion: 1.9.0
             encoding="utf-8",
         )
         print(f"Updated Winget manifests -> {ver}")
+
+    # 4. Keep static docs/ release fallbacks synchronized
+    today = datetime.date.today().isoformat()
+    docs_dir = Path("docs")
+    if docs_dir.exists():
+        cat_path = docs_dir / "catalog.json"
+        if cat_path.exists():
+            txt = cat_path.read_text(encoding="utf-8")
+            txt = re.sub(r'"version":\s*"[^"]+"', f'"version": "{ver}"', txt, count=1)
+            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/([^/\"]+?)(?:_?\d+\.\d+\.\d+)(_amd64\.deb)",
+                         rf"/releases/download/{tag}/\1{ver}\2", txt)
+            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/((?:Anything|anything)-)\d+\.\d+\.\d+",
+                         rf"/releases/download/{tag}/\g<1>{ver}", txt)
+            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/(SHA256SUMS\.txt(?:\.sig)?|signing-pub\.pem)",
+                         rf"/releases/download/{tag}/\1", txt)
+            cat_path.write_text(txt, encoding="utf-8")
+            print(f"Updated {cat_path} -> {ver}")
+
+        idx_path = docs_dir / "index.html"
+        if idx_path.exists():
+            txt = idx_path.read_text(encoding="utf-8")
+            txt = re.sub(r'"softwareVersion":\s*"\d+\.\d+\.\d+"', f'"softwareVersion": "{ver}"', txt)
+            txt = re.sub(r'"dateModified":\s*"\d{4}-\d{2}-\d{2}"', f'"dateModified": "{today}"', txt)
+            txt = re.sub(r"(<span class=\"js-rel-tag mono\">)v\d+\.\d+\.\d+(</span>)", rf"\g<1>{tag}\2", txt)
+            txt = re.sub(r"(<strong>Direct )v\d+\.\d+\.\d+( Downloads)", rf"\g<1>{tag}\2", txt)
+            txt = re.sub(r"(let currentTag = ')v\d+\.\d+\.\d+(')", rf"\g<1>{tag}\2", txt)
+            txt = re.sub(r"/releases/download/v\d+\.\d+\.\d+/((?:Anything|anything)[_-])\d+\.\d+\.\d+",
+                         rf"/releases/download/{tag}/\g<1>{ver}", txt)
+            idx_path.write_text(txt, encoding="utf-8")
+            print(f"Updated {idx_path} -> {ver}")
+
+        llms_path = docs_dir / "llms.txt"
+        if llms_path.exists():
+            txt = re.sub(r"exact v\d+\.\d+\.\d+ release assets", f"exact {tag} release assets",
+                         llms_path.read_text(encoding="utf-8"))
+            llms_path.write_text(txt, encoding="utf-8")
+
+        llms_full_path = docs_dir / "llms-full.txt"
+        if llms_full_path.exists():
+            txt = re.sub(r"(\*\*Current Version:\*\* `)\d+\.\d+\.\d+(`)", rf"\g<1>{ver}\2",
+                         llms_full_path.read_text(encoding="utf-8"))
+            llms_full_path.write_text(txt, encoding="utf-8")
 
     return 0
 

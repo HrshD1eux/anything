@@ -454,7 +454,7 @@ struct SearchApp {
     explorer_menu_enabled: bool,
     tabs: Vec<SearchTab>,
     active_tab: usize,
-    locale: LocaleCatalog,
+    locale: Arc<LocaleCatalog>,
     available_locales: Vec<(String, String)>,
     export_path_draft: String,
     export_format: ExportFormat,
@@ -515,7 +515,7 @@ impl SearchApp {
         }
         install_fonts(&cc.egui_ctx);
         let pal = apply_theme(&cc.egui_ctx, config.theme);
-        let locale = LocaleCatalog::load(&config.language);
+        let locale = Arc::new(LocaleCatalog::load(&config.language));
         let available_locales = LocaleCatalog::discover_available();
 
         let is_standalone_walk = local_index.is_some();
@@ -703,11 +703,16 @@ impl SearchApp {
     fn active_filter_label(&self) -> Option<String> {
         if let Some(idx) = self.active_custom_filter {
             if let Some(cf) = self.config.custom_filters.get(idx) {
-                return Some(format!("Filter: {}", cf.name));
+                return Some(self.tr_fmt(
+                    "banner.filter_prefix",
+                    "Filter: {name}",
+                    &[("name", &cf.name)],
+                ));
             }
         }
         if self.type_filter != TypeFilter::All {
-            return Some(format!("Filter: {}", self.type_filter.label()));
+            let lbl = self.tr(self.type_filter.label_key(), self.type_filter.label());
+            return Some(self.tr_fmt("banner.filter_prefix", "Filter: {name}", &[("name", lbl)]));
         }
         None
     }
@@ -1011,7 +1016,7 @@ impl SearchApp {
 
     fn undo_last_rename(&mut self) {
         let Some(ops) = self.rename_undo_stack.pop() else {
-            self.set_toast("Nothing to undo");
+            self.set_toast(self.tr("toast.nothing_to_undo", "Nothing to undo").to_owned());
             return;
         };
         let mut undone = 0usize;
@@ -1024,9 +1029,20 @@ impl SearchApp {
             }
         }
         if failed == 0 {
-            self.set_toast(format!("Undid {undone} rename(s)"));
+            self.set_toast(self.tr_fmt(
+                "toast.undid_renames",
+                "Undid {count} rename(s)",
+                &[("count", &undone.to_string())],
+            ));
         } else {
-            self.set_toast(format!("Undid {undone} rename(s), {failed} failed"));
+            self.set_toast(self.tr_fmt(
+                "toast.undid_renames_partial",
+                "Undid {done} rename(s), {failed} failed",
+                &[
+                    ("done", &undone.to_string()),
+                    ("failed", &failed.to_string()),
+                ],
+            ));
         }
         self.dispatch_fetch(self.cached_offset);
     }
@@ -1167,11 +1183,19 @@ impl SearchApp {
                 } => {
                     self.includes_loading = false;
                     if let Some(e) = error {
-                        self.set_toast(format!("Include update failed: {e}"));
+                        self.set_toast(self.tr_fmt(
+                            "toast.include_failed",
+                            "Include update failed: {error}",
+                            &[("error", &e)],
+                        ));
                     } else {
                         self.include_paths = paths;
                         if added_entries > 0 {
-                            self.set_toast(format!("Indexed {added_entries} new entries from included folders"));
+                            self.set_toast(self.tr_fmt(
+                                "toast.includes_indexed",
+                                "Indexed {count} new entries from included folders",
+                                &[("count", &added_entries.to_string())],
+                            ));
                             self.dispatch_fetch(self.cached_offset);
                         }
                     }
@@ -1183,7 +1207,11 @@ impl SearchApp {
                 } => {
                     self.content_roots_loading = false;
                     if let Some(e) = error {
-                        self.set_toast(format!("Content index error: {e}"));
+                        self.set_toast(self.tr_fmt(
+                            "toast.content_error",
+                            "Content index error: {error}",
+                            &[("error", &e)],
+                        ));
                     } else {
                         self.content_root_paths = paths;
                         self.content_indexed_files = indexed_files;
@@ -1197,13 +1225,18 @@ impl SearchApp {
                 } => {
                     self.export_loading = false;
                     if let Some(e) = error {
-                        self.set_toast(format!("Export failed: {e}"));
+                        self.set_toast(self.tr_fmt(
+                            "toast.export_failed",
+                            "Export failed: {error}",
+                            &[("error", &e)],
+                        ));
                     } else {
-                        self.set_toast(format!(
-                            "Exported {} rows in {:.1} ms to {}",
-                            format_thousands(exported_count),
-                            elapsed_us as f64 / 1000.0,
-                            output_path
+                        let cnt_s = format_thousands(exported_count);
+                        let ms_s = format!("{:.1}", elapsed_us as f64 / 1000.0);
+                        self.set_toast(self.tr_fmt(
+                            "toast.exported",
+                            "Exported {count} rows in {ms} ms to {path}",
+                            &[("count", &cnt_s), ("ms", &ms_s), ("path", &output_path)],
                         ));
                         self.show_export_dialog = false;
                     }
@@ -1215,7 +1248,11 @@ impl SearchApp {
                     error,
                 } => {
                     if let Some(e) = error {
-                        self.set_toast(format!("HTTP server error: {e}"));
+                        self.set_toast(self.tr_fmt(
+                            "toast.http_error",
+                            "HTTP server error: {error}",
+                            &[("error", &e)],
+                        ));
                     } else {
                         self.http_enabled = enabled;
                         self.http_bind_addr = bind_addr;
@@ -1229,7 +1266,11 @@ impl SearchApp {
                     error,
                 } => {
                     if let Some(e) = error {
-                        self.set_toast(format!("ETP server error: {e}"));
+                        self.set_toast(self.tr_fmt(
+                            "toast.etp_error",
+                            "ETP server error: {error}",
+                            &[("error", &e)],
+                        ));
                     } else {
                         self.etp_enabled = enabled;
                         self.etp_bind_addr = bind_addr;
@@ -1242,16 +1283,28 @@ impl SearchApp {
                     error,
                 } => {
                     if let Some(e) = error {
-                        self.set_toast(format!("File list error: {e}"));
+                        self.set_toast(self.tr_fmt(
+                            "toast.efu_error",
+                            "File list error: {error}",
+                            &[("error", &e)],
+                        ));
                     } else if let Some(p) = path {
                         self.active_efu_path = Some(p.clone());
                         self.show_efu_dialog = false;
-                        self.set_toast(format!("Opened file list ({} entries)", format_thousands(entries)));
+                        let cnt_s = format_thousands(entries);
+                        self.set_toast(self.tr_fmt(
+                            "toast.efu_opened",
+                            "Opened file list ({count} entries)",
+                            &[("count", &cnt_s)],
+                        ));
                         self.select_single_row(Some(0));
                         self.dispatch_fetch(0);
                     } else {
                         self.active_efu_path = None;
-                        self.set_toast("Closed file list; resumed live index");
+                        self.set_toast(
+                            self.tr("toast.efu_closed", "Closed file list; resumed live index")
+                                .to_owned(),
+                        );
                         self.select_single_row(Some(0));
                         self.dispatch_fetch(0);
                     }
@@ -1544,7 +1597,11 @@ impl SearchApp {
             }
             self.selected_idx = Some(start);
             self.selection_anchor = Some(start);
-            self.set_toast(format!("Selected {} loaded items", self.selected_rows.len()));
+            self.set_toast(self.tr_fmt(
+                "toast.selected_loaded",
+                "Selected {count} loaded items",
+                &[("count", &self.selected_rows.len().to_string())],
+            ));
         }
 
         // Down arrow in search box moves directly into the results table for effortless keyboard navigation
@@ -1641,7 +1698,7 @@ impl SearchApp {
                     self.set_toast(if count > 1 {
                         format!("Copied {count} full paths")
                     } else {
-                        "Copied full path".into()
+                        self.tr("toast.copied_path", "Copied full path").to_owned()
                     });
                 }
             } else if !self.search_has_focus && !items.is_empty() {
@@ -1649,9 +1706,13 @@ impl SearchApp {
                 let count = paths.len();
                 if shell::copy_files_hdrop(&paths) {
                     self.set_toast(if count > 1 {
-                        format!("Copied {count} files to clipboard")
+                        self.tr_fmt(
+                            "toast.copied_files",
+                            "Copied {count} files to clipboard",
+                            &[("count", &count.to_string())],
+                        )
                     } else {
-                        "Copied file to clipboard".into()
+                        self.tr("toast.copied_file", "Copied file to clipboard").to_owned()
                     });
                 }
             }
@@ -1871,9 +1932,13 @@ impl SearchApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     let excl_label = if self.config.excludes_enabled {
-                        format!("Excludes ({})", self.config.excludes.len())
+                        self.tr_fmt(
+                            "mode.excludes_n",
+                            "Excludes ({count})",
+                            &[("count", &self.config.excludes.len().to_string())],
+                        )
                     } else {
-                        "Excludes (Off)".into()
+                        self.tr("mode.excludes_off", "Excludes (Off)").into()
                     };
                     if ui
                         .add(toggle_pill(&excl_label, self.config.excludes_enabled, p))
@@ -1883,17 +1948,27 @@ impl SearchApp {
                     }
 
                     if ui
-                        .add(toggle_pill("Bookmarks", self.show_bookmarks_dialog, p))
-                        .on_hover_text("Saved search bookmarks (Ctrl+D to add current search)")
+                        .add(toggle_pill(
+                            self.tr("mode.bookmarks", "Bookmarks"),
+                            self.show_bookmarks_dialog,
+                            p,
+                        ))
+                        .on_hover_text(self.tr(
+                            "mode.bookmarks_tooltip",
+                            "Saved search bookmarks",
+                        ))
                         .clicked()
                     {
                         self.show_bookmarks_dialog = !self.show_bookmarks_dialog;
                     }
 
-
                     if ui
-                        .add(toggle_pill("Pin", self.config.always_on_top, p))
-                        .on_hover_text("Keep window always on top")
+                        .add(toggle_pill(
+                            self.tr("mode.pin", "Pin"),
+                            self.config.always_on_top,
+                            p,
+                        ))
+                        .on_hover_text(self.tr("mode.pin_tooltip", "Keep window always on top"))
                         .clicked()
                     {
                         let next = !self.config.always_on_top;
@@ -1905,8 +1980,13 @@ impl SearchApp {
                         ThemeKind::Dark => ThemeKind::Classic,
                         ThemeKind::Classic => ThemeKind::Light,
                     };
+                    let theme_lbl = self.tr_fmt(
+                        "mode.theme",
+                        "Theme: {name}",
+                        &[("name", self.config.theme.label())],
+                    );
                     let theme_btn = egui::Button::new(
-                        egui::RichText::new(format!("Theme: {}", self.config.theme.label()))
+                        egui::RichText::new(theme_lbl)
                             .size(11.5)
                             .color(p.text_secondary),
                     )
@@ -2257,6 +2337,7 @@ impl SearchApp {
         }
         let p = self.pal;
 
+        let loc = Arc::clone(&self.locale);
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::NONE
@@ -2278,17 +2359,21 @@ impl SearchApp {
                     let left_text = if let Some((msg, _)) = &self.toast {
                         msg.clone()
                     } else if self.status_error.is_some() {
-                        "Background indexing service not connected".to_string()
+                        loc.tr(
+                            "status.disconnected",
+                            "Background indexing service not connected",
+                        )
+                        .to_string()
                     } else {
                         match self.view {
                             AppView::Search => {
-                                let ms = self.elapsed_us as f64 / 1000.0;
+                                let ms_s = format!("{:.2}", self.elapsed_us as f64 / 1000.0);
                                 let mode = if self.is_standalone_walk {
-                                    "Local"
+                                    loc.tr("status.mode_local", "Local")
                                 } else if self.indexing {
-                                    "Indexing"
+                                    loc.tr("status.mode_indexing", "Indexing")
                                 } else {
-                                    "Live USN"
+                                    loc.tr("status.mode_usn", "Live USN")
                                 };
                                 let cap_note = if self.total_hits > MAX_DISPLAY_HITS {
                                     format!(" (top {})", format_thousands(MAX_DISPLAY_HITS))
@@ -2300,27 +2385,36 @@ impl SearchApp {
                                 } else {
                                     String::new()
                                 };
-                                format!(
-                                    "{} objects   |   {} matches{}{}   |   {:.2} ms   |   {}",
-                                    format_thousands(self.total_indexed),
-                                    format_thousands(self.total_hits),
-                                    cap_note,
-                                    sel_note,
-                                    ms,
-                                    mode
+                                loc.tr_fmt(
+                                    "status.summary",
+                                    "{total} objects   |   {hits} matches{cap}{sel}   |   {ms} ms   |   {mode}",
+                                    &[
+                                        ("total", &format_thousands(self.total_indexed)),
+                                        ("hits", &format_thousands(self.total_hits)),
+                                        ("cap", &cap_note),
+                                        ("sel", &sel_note),
+                                        ("ms", &ms_s),
+                                        ("mode", mode),
+                                    ],
                                 )
                             }
-                            AppView::DiskUsage => format!(
-                                "{}   |   {} total   |   {:.2} ms",
-                                self.disk_usage.current_path,
-                                format_size(self.disk_usage.total_size, false),
-                                self.disk_usage.elapsed_us as f64 / 1000.0
+                            AppView::DiskUsage => loc.tr_fmt(
+                                "status.du_summary",
+                                "{path}   |   {total} total   |   {ms} ms",
+                                &[
+                                    ("path", &self.disk_usage.current_path),
+                                    ("total", &format_size(self.disk_usage.total_size, false)),
+                                    ("ms", &format!("{:.2}", self.disk_usage.elapsed_us as f64 / 1000.0)),
+                                ],
                             ),
-                            AppView::Duplicates => format!(
-                                "{} duplicate groups   |   {} reclaimable   |   {:.2} ms",
-                                self.duplicates.total_groups,
-                                format_size(self.duplicates.total_wasted_bytes, false),
-                                self.duplicates.elapsed_us as f64 / 1000.0
+                            AppView::Duplicates => loc.tr_fmt(
+                                "status.dupes_summary",
+                                "{groups} duplicate groups   |   {reclaim} reclaimable   |   {ms} ms",
+                                &[
+                                    ("groups", &self.duplicates.total_groups.to_string()),
+                                    ("reclaim", &format_size(self.duplicates.total_wasted_bytes, false)),
+                                    ("ms", &format!("{:.2}", self.duplicates.elapsed_us as f64 / 1000.0)),
+                                ],
                             ),
                         }
                     };
@@ -2354,6 +2448,7 @@ impl SearchApp {
             return;
         }
         let p = self.pal;
+        let loc = Arc::clone(&self.locale);
         let default_w = (ctx.screen_rect().width() * 0.25).clamp(220.0, 290.0);
         egui::SidePanel::right("details_pane")
             .resizable(true)
@@ -2370,7 +2465,7 @@ impl SearchApp {
                 let Some(row) = self.selected_row().cloned() else {
                     ui.centered_and_justified(|ui| {
                         ui.label(
-                            egui::RichText::new("Select an item to inspect")
+                            egui::RichText::new(loc.tr("details.empty", "Select an item to inspect"))
                                 .size(12.5)
                                 .color(p.text_muted),
                         );
@@ -2396,22 +2491,25 @@ impl SearchApp {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                    if ui.button("Open").clicked() {
+                    if ui.button(loc.tr("details.open", "Open")).clicked() {
                         shell::open_item(&full_path);
                     }
-                    if ui.button("Show in File Explorer").clicked() {
+                    if ui
+                        .button(loc.tr("details.reveal", "Show in File Explorer"))
+                        .clicked()
+                    {
                         shell::reveal_in_explorer(&full_path);
                     }
-                    if ui.button("Copy File").clicked() {
+                    if ui.button(loc.tr("details.copy_file", "Copy File")).clicked() {
                         if shell::copy_file_hdrop(&full_path) {
-                            self.set_toast("Copied file to clipboard");
+                            self.set_toast(loc.tr("toast.copied_file", "Copied file to clipboard").to_owned());
                         }
                     }
-                    if ui.button("Rename").clicked() {
+                    if ui.button(loc.tr("details.rename", "Rename")).clicked() {
                         self.rename_target = Some((full_path.clone(), row.name.clone()));
                         self.rename_needs_focus = true;
                     }
-                    if ui.button("Delete").clicked() {
+                    if ui.button(loc.tr("details.delete", "Delete")).clicked() {
                         self.delete_targets = vec![(full_path.clone(), row.name.clone())];
                     }
                 });
@@ -2424,16 +2522,20 @@ impl SearchApp {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new("Type").size(12.0).color(p.text_muted));
+                        ui.label(egui::RichText::new(loc.tr("details.type", "Type")).size(12.0).color(p.text_muted));
                         ui.label(
-                            egui::RichText::new(if row.is_dir { "Folder" } else { "File" })
+                            egui::RichText::new(if row.is_dir {
+                                loc.tr("details.type_folder", "Folder")
+                            } else {
+                                loc.tr("details.type_file", "File")
+                            })
                                 .size(12.0)
                                 .color(p.text_primary),
                         );
                         ui.end_row();
 
                         if !row.is_dir {
-                            ui.label(egui::RichText::new("Size").size(12.0).color(p.text_muted));
+                            ui.label(egui::RichText::new(loc.tr("details.size", "Size")).size(12.0).color(p.text_muted));
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(format!(
@@ -2450,7 +2552,7 @@ impl SearchApp {
                             ui.end_row();
                         }
 
-                        ui.label(egui::RichText::new("Modified").size(12.0).color(p.text_muted));
+                        ui.label(egui::RichText::new(loc.tr("details.modified", "Modified")).size(12.0).color(p.text_muted));
                         ui.label(
                             egui::RichText::new(format_unix_secs(row.modified_unix))
                                 .size(12.0)
@@ -2458,7 +2560,7 @@ impl SearchApp {
                         );
                         ui.end_row();
 
-                        ui.label(egui::RichText::new("Folder").size(12.0).color(p.text_muted));
+                        ui.label(egui::RichText::new(loc.tr("details.folder", "Folder")).size(12.0).color(p.text_muted));
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&row.parent_path)
@@ -2473,20 +2575,26 @@ impl SearchApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Preview").size(12.0).strong().color(p.text_secondary));
+                ui.label(egui::RichText::new(loc.tr("details.preview", "Preview")).size(12.0).strong().color(p.text_secondary));
                 ui.add_space(4.0);
 
                 if let Some(prev) = &self.preview_cache {
                     if prev.loading {
                         ui.label(
-                            egui::RichText::new("Loading preview...")
+                            egui::RichText::new(loc.tr("details.loading_preview", "Loading preview..."))
                                 .size(12.0)
                                 .color(p.text_muted),
                         );
                     } else if prev.is_dir {
                         let count_str = match prev.child_count {
-                            Some(n) => format!("{n} direct items in folder"),
-                            None => "Folder contents inaccessible".to_string(),
+                            Some(n) => loc.tr_fmt(
+                                "details.folder_items",
+                                "{count} direct items in folder",
+                                &[("count", &n.to_string())],
+                            ),
+                            None => loc
+                                .tr("details.folder_inaccessible", "Folder contents inaccessible")
+                                .to_string(),
                         };
                         ui.label(egui::RichText::new(count_str).size(12.0).color(p.text_muted));
                     } else if let Some(text) = &prev.text_snippet {
@@ -2511,7 +2619,17 @@ impl SearchApp {
                                     });
                             });
                     } else if let Some(note) = &prev.note {
-                        ui.label(egui::RichText::new(note).size(12.0).color(p.text_muted));
+                        let loc_note = match note.as_str() {
+                            "File unreadable or inaccessible." => {
+                                loc.tr("preview.unreadable", note)
+                            }
+                            "Failed to read file contents." => loc.tr("preview.read_failed", note),
+                            "Binary file (text preview unavailable)." => {
+                                loc.tr("preview.binary", note)
+                            }
+                            other => other,
+                        };
+                        ui.label(egui::RichText::new(loc_note).size(12.0).color(p.text_muted));
                     }
                 }
             });
@@ -2519,6 +2637,7 @@ impl SearchApp {
 
     fn render_offline_card(&mut self, ui: &mut egui::Ui, err: &str) {
         let p = self.pal;
+        let loc = Arc::clone(&self.locale);
         ui.add_space(48.0);
         ui.vertical_centered(|ui| {
             egui::Frame::NONE
@@ -2529,10 +2648,13 @@ impl SearchApp {
                 .show(ui, |ui| {
                     ui.set_max_width(480.0);
                     ui.label(
-                        egui::RichText::new("Complete Desktop Indexing Requires the Background Service")
-                            .size(15.0)
-                            .strong()
-                            .color(p.text_primary),
+                        egui::RichText::new(loc.tr(
+                            "service.title",
+                            "Complete Desktop Indexing Requires the Background Service",
+                        ))
+                        .size(15.0)
+                        .strong()
+                        .color(p.text_primary),
                     );
                     ui.add_space(8.0);
                     ui.label(
@@ -2545,28 +2667,49 @@ impl SearchApp {
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         let primary = egui::Button::new(
-                            egui::RichText::new("Install & Start Service (Admin)")
-                                .size(12.5)
-                                .color(Color32::WHITE),
+                            egui::RichText::new(loc.tr(
+                                "service.install_btn",
+                                "Install & Start Service (Admin)",
+                            ))
+                            .size(12.5)
+                            .color(Color32::WHITE),
                         )
                         .fill(p.accent_blue)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(6));
                         if ui.add(primary).clicked() {
                             match shell::launch_elevated_service("--install") {
-                                Ok(()) => self.set_toast("Installing service; connecting automatically..."),
+                                Ok(()) => self.set_toast(
+                                    loc.tr(
+                                        "service.install_toast",
+                                        "Installing service; connecting automatically...",
+                                    )
+                                    .to_owned(),
+                                ),
                                 Err(e) => self.set_toast(e),
                             }
                         }
 
-                        if ui.button("Run Console Indexer (Admin)").clicked() {
+                        if ui
+                            .button(loc.tr(
+                                "service.console_btn",
+                                "Run Console Indexer (Admin)",
+                            ))
+                            .clicked()
+                        {
                             match shell::launch_elevated_service("--console") {
-                                Ok(()) => self.set_toast("Started console indexer; connecting..."),
+                                Ok(()) => self.set_toast(
+                                    loc.tr(
+                                        "service.console_toast",
+                                        "Started console indexer; connecting...",
+                                    )
+                                    .to_owned(),
+                                ),
                                 Err(e) => self.set_toast(e),
                             }
                         }
 
-                        if ui.button("Retry").clicked() {
+                        if ui.button(loc.tr("service.retry_btn", "Retry")).clicked() {
                             self.dispatch_fetch(0);
                         }
                     });
@@ -2583,6 +2726,7 @@ impl SearchApp {
         }
 
         let p = self.pal;
+        let loc = Arc::clone(&self.locale);
         if self.total_hits == 0 && self.in_flight_window.is_none() && !self.indexing {
             ui.add_space(48.0);
             ui.vertical_centered(|ui| {
@@ -2608,7 +2752,7 @@ impl SearchApp {
                             hints.push(f);
                         }
                         if self.fuzzy_mode {
-                            hints.push("Fuzzy mode".into());
+                            hints.push(loc.tr("banner.fuzzy_mode", "Fuzzy mode").into());
                         }
                         if self.search_modes.match_case {
                             hints.push("Match Case".into());
@@ -2620,26 +2764,46 @@ impl SearchApp {
                             hints.push("Whole Word".into());
                         }
                         if self.search_modes.regex_mode {
-                            hints.push("Regex".into());
+                            hints.push(loc.tr("mode.regex", "Regex").into());
                         }
                         if self.config.excludes_enabled && !self.config.excludes.is_empty() {
-                            hints.push(format!("Excludes ({} rules)", self.config.excludes.len()));
+                            hints.push(loc.tr_fmt(
+                                "mode.excludes_n",
+                                "Excludes ({count})",
+                                &[("count", &self.config.excludes.len().to_string())],
+                            ));
                         }
                         if !hints.is_empty() {
                             ui.add_space(6.0);
                             ui.label(
-                                egui::RichText::new(format!("Active narrowing: {}", hints.join("  |  ")))
-                                    .size(12.0)
-                                    .color(p.text_secondary),
+                                egui::RichText::new(loc.tr_fmt(
+                                    "banner.active_narrowing",
+                                    "Active narrowing: {items}",
+                                    &[("items", &hints.join("  |  "))],
+                                ))
+                                .size(12.0)
+                                .color(p.text_secondary),
                             );
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
                                 if self.has_active_narrowing()
-                                    && ui.button("Reset Active Filters").clicked()
+                                    && ui
+                                        .button(loc.tr(
+                                            "banner.reset_filters",
+                                            "Reset Active Filters",
+                                        ))
+                                        .clicked()
                                 {
                                     self.reset_active_filters();
                                 }
-                                if self.config.excludes_enabled && ui.button("Disable Excludes").clicked() {
+                                if self.config.excludes_enabled
+                                    && ui
+                                        .button(loc.tr(
+                                            "banner.disable_excludes",
+                                            "Disable Excludes",
+                                        ))
+                                        .clicked()
+                                {
                                     self.config.excludes_enabled = false;
                                     self.config.save();
                                     self.dispatch_fetch(0);
@@ -2727,29 +2891,53 @@ impl SearchApp {
         let prev_hovered = self.hovered_row;
         self.hovered_row = None;
 
+        let loc = Arc::clone(&self.locale);
         table
             .header(28.0, |mut header| {
-                let mut cols: Vec<(&str, Option<IpcSortField>, bool)> = vec![
-                    ("Name", Some(IpcSortField::Name), false),
-                ];
+                let mut cols: Vec<(&str, &str, Option<IpcSortField>, bool)> = vec![(
+                    "Name",
+                    loc.tr("table.col.name", "Name"),
+                    Some(IpcSortField::Name),
+                    false,
+                )];
                 if show_ext {
-                    cols.push(("Ext", None, false));
+                    cols.push(("Ext", loc.tr("table.col.ext", "Ext"), None, false));
                 }
-                cols.push(("Path", Some(IpcSortField::Path), false));
+                cols.push((
+                    "Path",
+                    loc.tr("table.col.path", "Path"),
+                    Some(IpcSortField::Path),
+                    false,
+                ));
                 if show_attr {
-                    cols.push(("Attr", None, false));
+                    cols.push(("Attr", loc.tr("table.col.attr", "Attr"), None, false));
                 }
                 if show_pathlen {
-                    cols.push(("Path Len", None, true));
+                    cols.push((
+                        "Path Len",
+                        loc.tr("table.col.path_len", "Path Len"),
+                        None,
+                        true,
+                    ));
                 }
                 if show_size {
-                    cols.push(("Size", Some(IpcSortField::Size), true));
+                    cols.push((
+                        "Size",
+                        loc.tr("table.col.size", "Size"),
+                        Some(IpcSortField::Size),
+                        true,
+                    ));
                 }
                 if show_mod {
-                    cols.push(("Date Modified", Some(IpcSortField::Modified), true));
+                    cols.push((
+                        "Date Modified",
+                        loc.tr("table.col.modified", "Date Modified"),
+                        Some(IpcSortField::Modified),
+                        true,
+                    ));
                 }
 
-                for (label, field_opt, right_align) in cols {
+                for (id_key, label, field_opt, right_align) in cols {
                     header.col(|ui| {
                         let rect = ui.max_rect();
                         let click_rect = Rect::from_min_max(
@@ -2758,7 +2946,7 @@ impl SearchApp {
                         );
                         let hdr_resp = ui.interact(
                             click_rect,
-                            ui.id().with(("search_hdr", label)),
+                            ui.id().with(("search_hdr", id_key)),
                             egui::Sense::click(),
                         );
                         let hovered = hdr_resp.hovered() && field_opt.is_some();
@@ -2783,7 +2971,11 @@ impl SearchApp {
                         let header_title = if field_opt == Some(IpcSortField::Size)
                             && self.config.size_unit != SizeDisplayUnit::AutoBytes
                         {
-                            format!("Size ({})", self.config.size_unit.id_str())
+                            loc.tr_fmt(
+                                "table.col.size_with_unit",
+                                "Size ({unit})",
+                                &[("unit", self.config.size_unit.id_str())],
+                            )
                         } else {
                             label.to_string()
                         };
@@ -2819,30 +3011,53 @@ impl SearchApp {
                         }
                         hdr_resp.context_menu(|ui| {
                             ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_input);
-                            ui.label(egui::RichText::new("Visible Columns").strong().size(11.5));
+                            ui.label(
+                                egui::RichText::new(loc.tr("table.menu.visible_columns", "Visible Columns"))
+                                    .strong()
+                                    .size(11.5),
+                            );
                             ui.separator();
                             let mut save_cols = false;
                             save_cols |= ui
-                                .checkbox(&mut self.config.show_ext_col, "Extension (Ext)")
+                                .checkbox(
+                                    &mut self.config.show_ext_col,
+                                    loc.tr("table.menu.col_ext", "Extension (Ext)"),
+                                )
                                 .changed();
                             save_cols |= ui
-                                .checkbox(&mut self.config.show_attr_col, "Attributes (Attr)")
+                                .checkbox(
+                                    &mut self.config.show_attr_col,
+                                    loc.tr("table.menu.col_attr", "Attributes (Attr)"),
+                                )
                                 .changed();
                             save_cols |= ui
-                                .checkbox(&mut self.config.show_pathlen_col, "Path Length")
+                                .checkbox(
+                                    &mut self.config.show_pathlen_col,
+                                    loc.tr("table.menu.col_path_len", "Path Length"),
+                                )
                                 .changed();
                             save_cols |= ui
-                                .checkbox(&mut self.config.show_size_col, "Size")
+                                .checkbox(
+                                    &mut self.config.show_size_col,
+                                    loc.tr("table.menu.col_size", "Size"),
+                                )
                                 .changed();
                             save_cols |= ui
-                                .checkbox(&mut self.config.show_mod_col, "Date Modified")
+                                .checkbox(
+                                    &mut self.config.show_mod_col,
+                                    loc.tr("table.menu.col_modified", "Date Modified"),
+                                )
                                 .changed();
                             if save_cols {
                                 self.config.save();
                             }
                             if field_opt == Some(IpcSortField::Size) {
                                 ui.separator();
-                                ui.label(egui::RichText::new("Size Display Unit").strong().size(11.5));
+                                ui.label(
+                                    egui::RichText::new(loc.tr("table.menu.size_unit", "Size Display Unit"))
+                                        .strong()
+                                        .size(11.5),
+                                );
                                 let mut picked = None;
                                 for unit in SizeDisplayUnit::ALL {
                                     if ui
@@ -2872,7 +3087,10 @@ impl SearchApp {
                     let row_data = self.row_at(row_idx).cloned();
                     let Some(r) = row_data else {
                         row_ui.col(|ui| {
-                            ui.label(egui::RichText::new("Loading...").color(p.text_muted));
+                            ui.label(
+                                egui::RichText::new(loc.tr("table.loading", "Loading..."))
+                                    .color(p.text_muted),
+                            );
                         });
                         if show_ext {
                             row_ui.col(|_| {});
@@ -3067,7 +3285,7 @@ impl SearchApp {
                         drag_started = true;
                     }
                     row_resp.context_menu(|ui| {
-                        action_req = context_menu_items(ui, &r.name, &full_path);
+                        action_req = context_menu_items(ui, &r.name, &full_path, &loc);
                     });
 
                     if drag_started {
@@ -3087,9 +3305,14 @@ impl SearchApp {
                                 let cnt = paths.len();
                                 if shell::copy_files_hdrop(&paths) {
                                     self.set_toast(if cnt > 1 {
-                                        format!("Copied {cnt} files to clipboard")
+                                        loc.tr_fmt(
+                                            "toast.copied_files",
+                                            "Copied {count} files to clipboard",
+                                            &[("count", &cnt.to_string())],
+                                        )
                                     } else {
-                                        "Copied file to clipboard".into()
+                                        loc.tr("toast.copied_file", "Copied file to clipboard")
+                                            .to_owned()
                                     });
                                 }
                             }
@@ -3104,7 +3327,7 @@ impl SearchApp {
                                 self.set_toast(if cnt > 1 {
                                     format!("Copied {cnt} full paths")
                                 } else {
-                                    "Copied full path".into()
+                                    loc.tr("toast.copied_path", "Copied full path").to_owned()
                                 });
                             }
                             RowAction::Rename => {
@@ -3133,6 +3356,7 @@ impl SearchApp {
             return;
         }
         let p = self.pal;
+        let loc = Arc::clone(&self.locale);
         let is_all_volumes = self.disk_usage.current_entry_id.is_none();
         let items = Arc::clone(&self.disk_usage.items);
 
@@ -3158,13 +3382,16 @@ impl SearchApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                     let can_up = !is_all_volumes;
-                    if ui.add_enabled(can_up, egui::Button::new("Up")).clicked() {
+                    if ui
+                        .add_enabled(can_up, egui::Button::new(loc.tr("du.up", "Up")))
+                        .clicked()
+                    {
                         self.dispatch_disk_usage(self.disk_usage.parent_entry_id);
                     }
-                    if ui.button("All Volumes").clicked() {
+                    if ui.button(loc.tr("du.all_volumes", "All Volumes")).clicked() {
                         self.dispatch_disk_usage(None);
                     }
-                    if ui.button("Refresh").clicked() {
+                    if ui.button(loc.tr("du.refresh", "Refresh")).clicked() {
                         self.dispatch_disk_usage(self.disk_usage.current_entry_id);
                     }
                     ui.separator();
@@ -3175,17 +3402,24 @@ impl SearchApp {
                             .color(p.text_primary),
                     );
                     if self.disk_usage.loading {
-                        ui.label(egui::RichText::new("Calculating...").color(p.text_muted));
+                        ui.label(
+                            egui::RichText::new(loc.tr("du.calculating", "Calculating..."))
+                                .color(p.text_muted),
+                        );
                     } else if is_all_volumes && !items.is_empty() && sum_vol_total > 0 {
                         let used_pct = (sum_vol_used as f64 / sum_vol_total as f64) * 100.0;
                         ui.separator();
                         ui.label(
                             egui::RichText::new(format!(
-                                "Total: {}   |   Used: {} ({:.1}%)   |   Free: {}   |   Indexed files: {}",
+                                "{}: {}   |   {}: {} ({:.1}%)   |   {}: {}   |   {}: {}",
+                                loc.tr("du.col.total_space", "Total Space"),
                                 format_size(sum_vol_total, false),
+                                loc.tr("du.col.used_space", "Used Space"),
                                 format_size(sum_vol_used, false),
                                 used_pct,
+                                loc.tr("du.col.free_space", "Free Space"),
                                 format_size(sum_vol_free, false),
+                                loc.tr("du.col.total_size", "Total Size"),
                                 format_size(sum_indexed, false),
                             ))
                             .size(12.0)
@@ -3221,12 +3455,12 @@ impl SearchApp {
                 .column(Column::initial(count_w).at_least(70.0).clip(true))
                 .header(28.0, |mut h| {
                     for (lbl, right) in [
-                        ("Drive", false),
-                        ("Used %", false),
-                        ("Used Space", true),
-                        ("Free Space", true),
-                        ("Total Space", true),
-                        ("Items", true),
+                        (loc.tr("table.col.name", "Name"), false),
+                        (loc.tr("du.col.share", "Share"), false),
+                        (loc.tr("du.col.used_space", "Used Space"), true),
+                        (loc.tr("du.col.free_space", "Free Space"), true),
+                        (loc.tr("du.col.total_space", "Total Space"), true),
+                        (loc.tr("du.col.items", "Items"), true),
                     ] {
                         h.col(|ui| {
                             let rect = ui.max_rect();
@@ -3384,26 +3618,29 @@ impl SearchApp {
                         }
                         let mut copy_du_path = false;
                         row_resp.context_menu(|ui| {
-                            if ui.button("Open").clicked() {
+                            if ui.button(loc.tr("menu.open", "Open")).clicked() {
                                 shell::open_item(&item.full_path);
                                 ui.close_menu();
                             }
-                            if ui.button("Show in File Explorer").clicked() {
+                            if ui
+                                .button(loc.tr("menu.reveal", "Show in File Explorer"))
+                                .clicked()
+                            {
                                 shell::reveal_in_explorer(&item.full_path);
                                 ui.close_menu();
                             }
-                            if ui.button("Copy Full Path").clicked() {
+                            if ui.button(loc.tr("details.copy_path", "Copy Full Path")).clicked() {
                                 copy_du_path = true;
                                 ui.close_menu();
                             }
-                            if ui.button("Properties").clicked() {
+                            if ui.button(loc.tr("menu.properties", "Properties")).clicked() {
                                 shell::show_properties(&item.full_path);
                                 ui.close_menu();
                             }
                         });
                         if copy_du_path {
                             du_ctx.copy_text(item.full_path.clone());
-                            self.set_toast("Copied full path");
+                            self.set_toast(loc.tr("toast.copied_path", "Copied full path").to_owned());
                         }
 
                         if drill {
@@ -3433,10 +3670,10 @@ impl SearchApp {
                 .column(Column::initial(count_w).at_least(70.0).clip(true))
                 .header(28.0, |mut h| {
                     for (lbl, right) in [
-                        ("Name", false),
-                        ("Share", false),
-                        ("Size", true),
-                        ("Items", true),
+                        (loc.tr("table.col.name", "Name"), false),
+                        (loc.tr("du.col.share", "Share"), false),
+                        (loc.tr("table.col.size", "Size"), true),
+                        (loc.tr("du.col.items", "Items"), true),
                     ] {
                         h.col(|ui| {
                             let rect = ui.max_rect();
@@ -3538,26 +3775,29 @@ impl SearchApp {
                         }
                         let mut copy_du_path = false;
                         row_resp.context_menu(|ui| {
-                            if ui.button("Open").clicked() {
+                            if ui.button(loc.tr("menu.open", "Open")).clicked() {
                                 shell::open_item(&item.full_path);
                                 ui.close_menu();
                             }
-                            if ui.button("Show in File Explorer").clicked() {
+                            if ui
+                                .button(loc.tr("menu.reveal", "Show in File Explorer"))
+                                .clicked()
+                            {
                                 shell::reveal_in_explorer(&item.full_path);
                                 ui.close_menu();
                             }
-                            if ui.button("Copy Full Path").clicked() {
+                            if ui.button(loc.tr("details.copy_path", "Copy Full Path")).clicked() {
                                 copy_du_path = true;
                                 ui.close_menu();
                             }
-                            if ui.button("Properties").clicked() {
+                            if ui.button(loc.tr("menu.properties", "Properties")).clicked() {
                                 shell::show_properties(&item.full_path);
                                 ui.close_menu();
                             }
                         });
                         if copy_du_path {
                             du_ctx.copy_text(item.full_path.clone());
-                            self.set_toast("Copied full path");
+                            self.set_toast(loc.tr("toast.copied_path", "Copied full path").to_owned());
                         }
 
                         if drill {
@@ -3578,6 +3818,7 @@ impl SearchApp {
             return;
         }
         let p = self.pal;
+        let loc = Arc::clone(&self.locale);
 
         egui::Frame::NONE
             .fill(p.bg_panel)
@@ -3586,7 +3827,7 @@ impl SearchApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let scan_btn = egui::Button::new(
-                        egui::RichText::new("Scan Duplicates")
+                        egui::RichText::new(loc.tr("dupes.scan", "Scan Duplicates"))
                             .size(12.5)
                             .color(Color32::WHITE),
                     )
@@ -3599,12 +3840,12 @@ impl SearchApp {
 
                     ui.separator();
                     for (mode, label) in [
-                        (IpcDupeMode::SameSizeAndName, "Size + Name"),
-                        (IpcDupeMode::SameSizeOnly, "Size Only"),
-                        (IpcDupeMode::FuzzyName, "Fuzzy Name"),
-                        (IpcDupeMode::SimilarImages, "Similar Images"),
-                        (IpcDupeMode::AudioTags, "Audio Tags"),
-                        (IpcDupeMode::ExactBlake3, "BLAKE3 Exact"),
+                        (IpcDupeMode::SameSizeAndName, loc.tr("dupes.mode.size_name", "Size + Name")),
+                        (IpcDupeMode::SameSizeOnly, loc.tr("dupes.mode.size_only", "Size Only")),
+                        (IpcDupeMode::FuzzyName, loc.tr("dupes.mode.fuzzy_name", "Fuzzy Name")),
+                        (IpcDupeMode::SimilarImages, loc.tr("dupes.mode.similar_images", "Similar Images")),
+                        (IpcDupeMode::AudioTags, loc.tr("dupes.mode.audio_tags", "Audio Tags")),
+                        (IpcDupeMode::ExactBlake3, loc.tr("dupes.mode.blake3", "BLAKE3 Exact")),
                     ] {
                         let active = self.duplicates.mode == mode;
                         if ui.add(toggle_pill(label, active, p)).clicked() {
@@ -3614,18 +3855,34 @@ impl SearchApp {
 
                     ui.separator();
                     let max_lbl = if self.duplicates.max_groups == 0 {
-                        "Max: All".to_string()
+                        loc.tr("dupes.max_all", "Max: All").to_string()
                     } else {
-                        format!("Max: {}", self.duplicates.max_groups)
+                        loc.tr_fmt(
+                            "dupes.max_n",
+                            "Max: {count}",
+                            &[("count", &self.duplicates.max_groups.to_string())],
+                        )
                     };
                     egui::ComboBox::from_id_salt("dupe_max_groups")
                         .selected_text(max_lbl)
                         .width(88.0)
                         .show_ui(ui, |ui| {
                             for g in [200usize, 500, 1000] {
-                                ui.selectable_value(&mut self.duplicates.max_groups, g, format!("{g} groups"));
+                                ui.selectable_value(
+                                    &mut self.duplicates.max_groups,
+                                    g,
+                                    loc.tr_fmt(
+                                        "dupes.groups_n",
+                                        "{count} groups",
+                                        &[("count", &g.to_string())],
+                                    ),
+                                );
                             }
-                            ui.selectable_value(&mut self.duplicates.max_groups, 0, "All (Unlimited)");
+                            ui.selectable_value(
+                                &mut self.duplicates.max_groups,
+                                0,
+                                loc.tr("dupes.all_unlimited", "All (Unlimited)"),
+                            );
                         });
 
                     if matches!(
@@ -3633,26 +3890,45 @@ impl SearchApp {
                         IpcDupeMode::ExactBlake3 | IpcDupeMode::SimilarImages | IpcDupeMode::AudioTags
                     ) {
                         let cap_lbl = if self.duplicates.max_hash_mb == 0 {
-                            "Cap: All sizes".to_string()
+                            loc.tr("dupes.cap_all", "Cap: All sizes").to_string()
                         } else {
-                            format!("Cap: {} MB", self.duplicates.max_hash_mb)
+                            loc.tr_fmt(
+                                "dupes.cap_mb",
+                                "Cap: {mb} MB",
+                                &[("mb", &self.duplicates.max_hash_mb.to_string())],
+                            )
                         };
                         egui::ComboBox::from_id_salt("dupe_hash_cap")
                             .selected_text(cap_lbl)
                             .width(105.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.duplicates.max_hash_mb, 512, "Up to 512 MB");
-                                ui.selectable_value(&mut self.duplicates.max_hash_mb, 2048, "Up to 2 GB");
-                                ui.selectable_value(&mut self.duplicates.max_hash_mb, 0, "All sizes");
+                                ui.selectable_value(
+                                    &mut self.duplicates.max_hash_mb,
+                                    512,
+                                    loc.tr("dupes.cap_512mb", "Up to 512 MB"),
+                                );
+                                ui.selectable_value(
+                                    &mut self.duplicates.max_hash_mb,
+                                    2048,
+                                    loc.tr("dupes.cap_2gb", "Up to 2 GB"),
+                                );
+                                ui.selectable_value(
+                                    &mut self.duplicates.max_hash_mb,
+                                    0,
+                                    loc.tr("dupes.all_sizes", "All sizes"),
+                                );
                             });
                     }
 
                     if self.duplicates.loading {
-                        ui.label(egui::RichText::new("Scanning duplicates...").color(p.accent_blue));
+                        ui.label(
+                            egui::RichText::new(loc.tr("dupes.scanning", "Scanning duplicates..."))
+                                .color(p.accent_blue),
+                        );
                     } else {
                         let scope = self.effective_query();
                         let scope_str = if scope.is_empty() {
-                            "All files".to_string()
+                            loc.tr("du.all_volumes", "All Volumes").to_string()
                         } else {
                             format!("Scope: {scope}")
                         };
@@ -3670,9 +3946,12 @@ impl SearchApp {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    egui::RichText::new("No duplicate files found for the current scope.")
-                        .size(13.0)
-                        .color(p.text_muted),
+                    egui::RichText::new(loc.tr(
+                        "dupes.none_found",
+                        "No duplicate files found for the current scope.",
+                    ))
+                    .size(13.0)
+                    .color(p.text_muted),
                 );
             });
             return;
@@ -3728,14 +4007,26 @@ impl SearchApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("Delete").clicked() {
+                                            if ui
+                                                .small_button(loc.tr("details.delete", "Delete"))
+                                                .clicked()
+                                            {
                                                 self.delete_targets =
                                                     vec![(full.clone(), item.name.clone())];
                                             }
-                                            if ui.small_button("Show in File Explorer").clicked() {
+                                            if ui
+                                                .small_button(loc.tr(
+                                                    "details.reveal",
+                                                    "Show in File Explorer",
+                                                ))
+                                                .clicked()
+                                            {
                                                 shell::reveal_in_explorer(&full);
                                             }
-                                            if ui.small_button("Open").clicked() {
+                                            if ui
+                                                .small_button(loc.tr("details.open", "Open"))
+                                                .clicked()
+                                            {
                                                 shell::open_item(&full);
                                             }
                                         },
@@ -3750,11 +4041,12 @@ impl SearchApp {
 
     fn render_dialogs(&mut self, ctx: &egui::Context) {
         let p = self.pal;
+        let loc = Arc::clone(&self.locale);
 
         if self.show_excludes_dialog {
             let mut open = self.show_excludes_dialog;
             let mut changed = false;
-            egui::Window::new("Exclude Filters")
+            egui::Window::new(loc.tr("dialog.excludes.title", "Exclude Filters"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -3768,7 +4060,10 @@ impl SearchApp {
                             changed = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Reset Defaults").clicked() {
+                            if ui
+                                .button(loc.tr("dialog.excludes.reset", "Reset Defaults"))
+                                .clicked()
+                            {
                                 self.config.excludes = default_excludes();
                                 self.config.excludes_enabled = true;
                                 changed = true;
@@ -3788,7 +4083,7 @@ impl SearchApp {
                             egui::TextEdit::singleline(&mut self.new_exclude_draft)
                                 .desired_width(290.0),
                         );
-                        if ui.button("Add").clicked() {
+                        if ui.button(loc.tr("dialog.common.add", "Add")).clicked() {
                             let val = self.new_exclude_draft.trim().to_string();
                             if !val.is_empty() && !self.config.excludes.contains(&val) {
                                 self.config.excludes.push(val);
@@ -3806,7 +4101,10 @@ impl SearchApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("Remove").clicked() {
+                                        if ui
+                                            .small_button(loc.tr("dialog.common.remove", "Remove"))
+                                            .clicked()
+                                        {
                                             remove_idx = Some(i);
                                         }
                                     },
@@ -3831,24 +4129,31 @@ impl SearchApp {
         if self.show_bookmarks_dialog {
             let mut open = self.show_bookmarks_dialog;
             let mut changed = false;
-            egui::Window::new("Saved Bookmarks")
+            egui::Window::new(loc.tr("dialog.bookmarks.title", "Saved Bookmarks"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .fixed_size(Vec2::new(430.0, 300.0))
                 .show(ctx, |ui| {
                     ui.label(
-                        egui::RichText::new(format!("Current query: \"{}\"", self.query))
-                            .size(12.0)
-                            .color(p.text_secondary),
+                        egui::RichText::new(loc.tr_fmt(
+                            "dialog.bookmarks.current",
+                            "Current query: \"{query}\"",
+                            &[("query", &self.query)],
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
                     );
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.new_bookmark_name)
                                 .desired_width(280.0)
-                                .hint_text("Bookmark name"),
+                                .hint_text(loc.tr("dialog.bookmarks.name_hint", "Bookmark name")),
                         );
-                        if ui.button("Save Current").clicked() {
+                        if ui
+                            .button(loc.tr("dialog.bookmarks.save_current", "Save Current"))
+                            .clicked()
+                        {
                             let name = self.new_bookmark_name.trim().to_string();
                             if !name.is_empty() {
                                 self.config.bookmarks.push(Bookmark {
@@ -3879,7 +4184,10 @@ impl SearchApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("Delete").clicked() {
+                                        if ui
+                                            .small_button(loc.tr("details.delete", "Delete"))
+                                            .clicked()
+                                        {
                                             remove_idx = Some(i);
                                         }
                                     },
@@ -3907,13 +4215,17 @@ impl SearchApp {
         if let Some((old_full, mut draft)) = self.rename_target.clone() {
             let mut close = false;
             let mut commit = false;
-            egui::Window::new("Rename Item")
+            egui::Window::new(loc.tr("dialog.rename.title", "Rename Item"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .fixed_size(Vec2::new(380.0, 110.0))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("New name:").size(12.0).color(p.text_secondary));
+                    ui.label(
+                        egui::RichText::new(loc.tr("dialog.rename.label", "New name:"))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut draft)
                             .desired_width(f32::INFINITY)
@@ -3928,10 +4240,10 @@ impl SearchApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Rename").clicked() {
+                        if ui.button(loc.tr("details.rename", "Rename")).clicked() {
                             commit = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(loc.tr("dialog.common.cancel", "Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -3947,12 +4259,20 @@ impl SearchApp {
                         if !old_name.is_empty() {
                             self.rename_undo_stack.push(vec![(new_full, old_name)]);
                         }
-                        self.set_toast(format!("Renamed to {draft} (Ctrl+Z to undo)"));
+                        self.set_toast(loc.tr_fmt(
+                            "toast.renamed",
+                            "Renamed to {name} (Ctrl+Z to undo)",
+                            &[("name", &draft)],
+                        ));
                         self.rename_target = None;
                         self.dispatch_fetch(self.cached_offset);
                     }
                     Err(e) => {
-                        self.set_toast(format!("Rename failed: {e}"));
+                        self.set_toast(loc.tr_fmt(
+                            "toast.rename_failed",
+                            "Rename failed: {error}",
+                            &[("error", &e)],
+                        ));
                         self.rename_target = None;
                     }
                 }
@@ -3969,85 +4289,124 @@ impl SearchApp {
             let preview_names = compute_batch_rename_preview(&batch);
             let mut open = true;
 
-            egui::Window::new(format!("Batch Rename ({} items)", batch.items.len()))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_size(Vec2::new(620.0, 420.0))
-                .show(ctx, |ui| {
-                    egui::Grid::new("batch_rename_grid")
-                        .num_columns(4)
-                        .spacing([8.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("Find:");
-                            ui.add(egui::TextEdit::singleline(&mut batch.find).desired_width(170.0));
-                            ui.label("Replace:");
-                            ui.add(egui::TextEdit::singleline(&mut batch.replace).desired_width(170.0));
-                            ui.end_row();
+            egui::Window::new(loc.tr_fmt(
+                "dialog.batch_rename.title",
+                "Batch Rename ({count} items)",
+                &[("count", &batch.items.len().to_string())],
+            ))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(Vec2::new(620.0, 420.0))
+            .show(ctx, |ui| {
+                egui::Grid::new("batch_rename_grid")
+                    .num_columns(4)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(loc.tr("dialog.batch_rename.find", "Find:"));
+                        ui.add(egui::TextEdit::singleline(&mut batch.find).desired_width(170.0));
+                        ui.label(loc.tr("dialog.batch_rename.replace", "Replace:"));
+                        ui.add(egui::TextEdit::singleline(&mut batch.replace).desired_width(170.0));
+                        ui.end_row();
 
-                            ui.label("Prefix:");
-                            ui.add(egui::TextEdit::singleline(&mut batch.prefix).desired_width(170.0));
-                            ui.label("Suffix (before ext):");
-                            ui.add(egui::TextEdit::singleline(&mut batch.suffix).desired_width(170.0));
-                            ui.end_row();
-                        });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut batch.use_regex, "Regex");
-                        ui.separator();
-                        ui.label("Case:");
-                        for (mode, lbl) in [
-                            (RenameCaseMode::Keep, "Keep"),
-                            (RenameCaseMode::Lower, "lowercase"),
-                            (RenameCaseMode::Upper, "UPPERCASE"),
-                        ] {
-                            let active = batch.case_mode == mode;
-                            if ui.add(toggle_pill(lbl, active, p)).clicked() {
-                                batch.case_mode = mode;
-                            }
-                        }
-                        ui.separator();
-                        ui.label("{n} start:");
-                        ui.add(egui::DragValue::new(&mut batch.counter_start).range(0..=999_999));
-                        ui.label("pad:");
-                        ui.add(egui::DragValue::new(&mut batch.counter_pad).range(1..=6));
+                        ui.label(loc.tr("dialog.batch_rename.prefix", "Prefix:"));
+                        ui.add(egui::TextEdit::singleline(&mut batch.prefix).desired_width(170.0));
+                        ui.label(loc.tr(
+                            "dialog.batch_rename.suffix",
+                            "Suffix (before ext):",
+                        ));
+                        ui.add(egui::TextEdit::singleline(&mut batch.suffix).desired_width(170.0));
+                        ui.end_row();
                     });
-                    ui.label(
-                        egui::RichText::new("Tip: use {n} in Replace/Prefix/Suffix for sequential numbering (e.g. photo_{n}).")
-                            .size(11.5)
-                            .color(p.text_muted),
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut batch.use_regex,
+                        loc.tr("dialog.batch_rename.regex", "Use regex"),
                     );
                     ui.separator();
-                    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                        egui::Grid::new("batch_rename_preview")
-                            .num_columns(2)
-                            .spacing([18.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new("Current Name").strong().size(11.5));
-                                ui.label(egui::RichText::new("New Name").strong().size(11.5));
-                                ui.end_row();
-                                for ((_, old_name), new_name) in batch.items.iter().zip(preview_names.iter()) {
-                                    ui.label(egui::RichText::new(old_name).size(11.5).color(p.text_secondary));
-                                    let changed = old_name != new_name;
-                                    ui.label(
-                                        egui::RichText::new(new_name)
-                                            .size(11.5)
-                                            .color(if changed { p.accent_blue } else { p.text_muted }),
-                                    );
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Apply Batch Rename").clicked() {
-                            commit = true;
+                    ui.label(loc.tr("dialog.batch_rename.case", "Case:"));
+                    for (mode, lbl) in [
+                        (
+                            RenameCaseMode::Keep,
+                            loc.tr("dialog.batch_rename.case_keep", "Keep"),
+                        ),
+                        (
+                            RenameCaseMode::Lower,
+                            loc.tr("dialog.batch_rename.case_lower", "lower"),
+                        ),
+                        (
+                            RenameCaseMode::Upper,
+                            loc.tr("dialog.batch_rename.case_upper", "UPPER"),
+                        ),
+                    ] {
+                        let active = batch.case_mode == mode;
+                        if ui.add(toggle_pill(lbl, active, p)).clicked() {
+                            batch.case_mode = mode;
                         }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
+                    }
+                    ui.separator();
+                    ui.label(loc.tr("dialog.batch_rename.start", "{n} start:"));
+                    ui.add(egui::DragValue::new(&mut batch.counter_start).range(0..=999_999));
+                    ui.label(loc.tr("dialog.batch_rename.pad", "pad:"));
+                    ui.add(egui::DragValue::new(&mut batch.counter_pad).range(1..=6));
                 });
+                ui.label(
+                    egui::RichText::new(loc.tr(
+                        "dialog.batch_rename.tip",
+                        "Tip: use {n} in Replace/Prefix/Suffix for sequential numbering (e.g. photo_{n}).",
+                    ))
+                    .size(11.5)
+                    .color(p.text_muted),
+                );
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                    egui::Grid::new("batch_rename_preview")
+                        .num_columns(2)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(loc.tr(
+                                    "dialog.batch_rename.col_current",
+                                    "Current Name",
+                                ))
+                                .strong()
+                                .size(11.5),
+                            );
+                            ui.label(
+                                egui::RichText::new(loc.tr(
+                                    "dialog.batch_rename.col_new",
+                                    "New Name",
+                                ))
+                                .strong()
+                                .size(11.5),
+                            );
+                            ui.end_row();
+                            for ((_, old_name), new_name) in batch.items.iter().zip(preview_names.iter()) {
+                                ui.label(egui::RichText::new(old_name).size(11.5).color(p.text_secondary));
+                                let changed = old_name != new_name;
+                                ui.label(
+                                    egui::RichText::new(new_name)
+                                        .size(11.5)
+                                        .color(if changed { p.accent_blue } else { p.text_muted }),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(loc.tr("dialog.batch_rename.apply", "Apply Batch Rename"))
+                        .clicked()
+                    {
+                        commit = true;
+                    }
+                    if ui.button(loc.tr("dialog.common.cancel", "Cancel")).clicked() {
+                        close = true;
+                    }
+                });
+            });
 
             if commit {
                 let mut undo_ops = Vec::new();
@@ -4069,9 +4428,20 @@ impl SearchApp {
                     self.rename_undo_stack.push(undo_ops);
                 }
                 if failed == 0 {
-                    self.set_toast(format!("Batch renamed {renamed} item(s) (Ctrl+Z to undo)"));
+                    self.set_toast(loc.tr_fmt(
+                        "toast.batch_renamed",
+                        "Batch renamed {count} item(s) (Ctrl+Z to undo)",
+                        &[("count", &renamed.to_string())],
+                    ));
                 } else {
-                    self.set_toast(format!("Batch renamed {renamed} item(s), {failed} failed"));
+                    self.set_toast(loc.tr_fmt(
+                        "toast.batch_renamed_partial",
+                        "Batch renamed {done} item(s), {failed} failed",
+                        &[
+                            ("done", &renamed.to_string()),
+                            ("failed", &failed.to_string()),
+                        ],
+                    ));
                 }
                 self.dispatch_fetch(self.cached_offset);
             } else if !close && open {
@@ -4083,7 +4453,7 @@ impl SearchApp {
             let targets = self.delete_targets.clone();
             let mut close = false;
             let mut confirm = false;
-            egui::Window::new("Move to Recycle Bin")
+            egui::Window::new(loc.tr("dialog.delete.title", "Move to Recycle Bin"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -4108,14 +4478,15 @@ impl SearchApp {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let del_btn = egui::Button::new(
-                            egui::RichText::new("Delete").color(Color32::WHITE),
+                            egui::RichText::new(loc.tr("details.delete", "Delete"))
+                                .color(Color32::WHITE),
                         )
                         .fill(p.status_err)
                         .stroke(Stroke::NONE);
                         if ui.add(del_btn).clicked() {
                             confirm = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(loc.tr("dialog.common.cancel", "Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -4148,7 +4519,7 @@ impl SearchApp {
         if self.show_custom_filters_dialog {
             let mut open = self.show_custom_filters_dialog;
             let mut changed = false;
-            egui::Window::new("Custom Quick Filters")
+            egui::Window::new(loc.tr("dialog.custom_filters.title", "Custom Quick Filters"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -4166,14 +4537,20 @@ impl SearchApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.new_filter_name)
                                 .desired_width(110.0)
-                                .hint_text("Label (e.g. Excel)"),
+                                .hint_text(loc.tr(
+                                    "dialog.custom_filters.name_hint",
+                                    "Label (e.g. Excel)",
+                                )),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.new_filter_query)
                                 .desired_width(240.0)
-                                .hint_text("Query (e.g. ext:xls;xlsx;csv)"),
+                                .hint_text(loc.tr(
+                                    "dialog.custom_filters.query_hint",
+                                    "Query (e.g. ext:xls;xlsx;csv)",
+                                )),
                         );
-                        if ui.button("Add").clicked() {
+                        if ui.button(loc.tr("dialog.common.add", "Add")).clicked() {
                             let n = self.new_filter_name.trim().to_string();
                             let q = self.new_filter_query.trim().to_string();
                             if !n.is_empty() && !q.is_empty() {
@@ -4186,7 +4563,10 @@ impl SearchApp {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.small_button("Reset Presets").clicked() {
+                        if ui
+                            .small_button(loc.tr("dialog.custom_filters.reset", "Reset Presets"))
+                            .clicked()
+                        {
                             self.config.custom_filters = default_custom_filters();
                             self.active_custom_filter = None;
                             changed = true;
@@ -4207,7 +4587,10 @@ impl SearchApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("Delete").clicked() {
+                                        if ui
+                                            .small_button(loc.tr("details.delete", "Delete"))
+                                            .clicked()
+                                        {
                                             remove_idx = Some(i);
                                         }
                                     },
@@ -4235,16 +4618,20 @@ impl SearchApp {
         if self.show_options_dialog {
             let mut open = self.show_options_dialog;
             let mut save_cfg = false;
-            egui::Window::new("Options")
+            egui::Window::new(loc.tr("header.options", "Options"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .fixed_size(Vec2::new(500.0, 480.0))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Appearance & Window").strong().size(12.5));
+                    ui.label(
+                        egui::RichText::new(loc.tr("options.appearance", "Appearance & Window"))
+                            .strong()
+                            .size(12.5),
+                    );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Theme:");
+                        ui.label(loc.tr("options.theme_label", "Theme:"));
                         for kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::Classic] {
                             let active = self.config.theme == kind;
                             if ui.add(toggle_pill(kind.label(), active, p)).clicked() {
@@ -4252,14 +4639,17 @@ impl SearchApp {
                             }
                         }
                         let mut top = self.config.always_on_top;
-                        if ui.checkbox(&mut top, "Always on top").changed() {
+                        if ui
+                            .checkbox(&mut top, loc.tr("options.always_on_top", "Always on top"))
+                            .changed()
+                        {
                             self.set_always_on_top(ctx, top);
                         }
                     });
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(self.tr("options.language_label", "Language:"));
+                        ui.label(loc.tr("options.language_label", "Language:"));
                         let cur_lang_lbl = self
                             .available_locales
                             .iter()
@@ -4277,18 +4667,18 @@ impl SearchApp {
                             });
                         if picked_lang != self.config.language {
                             self.config.language = picked_lang.clone();
-                            self.locale = LocaleCatalog::load(&picked_lang);
+                            self.locale = Arc::new(LocaleCatalog::load(&picked_lang));
                             save_cfg = true;
                         }
-                        if ui.small_button("Refresh").clicked() {
+                        if ui.small_button(loc.tr("du.refresh", "Refresh")).clicked() {
                             self.available_locales = LocaleCatalog::discover_available();
-                            self.locale = LocaleCatalog::load(&self.config.language);
+                            self.locale = Arc::new(LocaleCatalog::load(&self.config.language));
                         }
                     });
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(self.tr("options.hotkey_label", "Global toggle hotkey:"));
+                        ui.label(loc.tr("options.hotkey_label", "Global toggle hotkey:"));
                         let mut hk = self.config.hotkey;
                         egui::ComboBox::from_id_salt("options_hotkey_combo")
                             .selected_text(hk.label())
@@ -4304,12 +4694,19 @@ impl SearchApp {
                             save_cfg = true;
                         }
                         if self.tray_host.is_hotkey_registered() {
-                            ui.label(egui::RichText::new("Registered").size(11.5).color(p.status_ok));
+                            ui.label(
+                                egui::RichText::new(loc.tr("options.hotkey_ok", "Registered"))
+                                    .size(11.5)
+                                    .color(p.status_ok),
+                            );
                         } else {
                             ui.label(
-                                egui::RichText::new("In use by another app")
-                                    .size(11.5)
-                                    .color(p.status_err),
+                                egui::RichText::new(loc.tr(
+                                    "options.hotkey_conflict",
+                                    "In use by another app",
+                                ))
+                                .size(11.5)
+                                .color(p.status_err),
                             );
                         }
                     });
@@ -4319,28 +4716,44 @@ impl SearchApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Custom Include Folders (Non-NTFS / Network / Shares)")
-                                .strong()
-                                .size(12.5),
+                            egui::RichText::new(loc.tr(
+                                "options.includes.title",
+                                "Custom Include Folders (Non-NTFS / Network / Shares)",
+                            ))
+                            .strong()
+                            .size(12.5),
                         );
                         if self.includes_loading {
-                            ui.label(egui::RichText::new("Syncing...").size(11.5).color(p.accent_blue));
+                            ui.label(
+                                egui::RichText::new(loc.tr("options.includes.syncing", "Syncing..."))
+                                    .size(11.5)
+                                    .color(p.accent_blue),
+                            );
                         }
                     });
                     if self.is_standalone_walk {
                         ui.label(
-                            egui::RichText::new("Custom includes require running with the background service.")
-                                .size(11.5)
-                                .color(p.text_muted),
+                            egui::RichText::new(loc.tr(
+                                "options.includes.requires_service",
+                                "Custom includes require running with the background service.",
+                            ))
+                            .size(11.5)
+                            .color(p.text_muted),
                         );
                     } else {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_include_draft)
                                     .desired_width(350.0)
-                                    .hint_text(r"e.g. Z:\SharedDocs or D:\Archive"),
+                                    .hint_text(loc.tr(
+                                        "options.includes.hint",
+                                        r"e.g. Z:\SharedDocs or D:\Archive",
+                                    )),
                             );
-                            if ui.button("Add Folder").clicked() {
+                            if ui
+                                .button(loc.tr("options.includes.add", "Add Folder"))
+                                .clicked()
+                            {
                                 let p_str = self.new_include_draft.trim().to_string();
                                 if !p_str.is_empty() && !self.include_paths.contains(&p_str) {
                                     let mut next = self.include_paths.clone();
@@ -4353,9 +4766,12 @@ impl SearchApp {
                         egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                             if self.include_paths.is_empty() {
                                 ui.label(
-                                    egui::RichText::new("All fixed local drives are already indexed automatically.")
-                                        .size(11.5)
-                                        .color(p.text_muted),
+                                    egui::RichText::new(loc.tr(
+                                        "options.includes.empty",
+                                        "All fixed local drives are already indexed automatically.",
+                                    ))
+                                    .size(11.5)
+                                    .color(p.text_muted),
                                 );
                             }
                             let mut rem_idx = None;
@@ -4365,7 +4781,10 @@ impl SearchApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("Remove").clicked() {
+                                            if ui
+                                                .small_button(loc.tr("dialog.common.remove", "Remove"))
+                                                .clicked()
+                                            {
                                                 rem_idx = Some(i);
                                             }
                                         },
@@ -4384,25 +4803,34 @@ impl SearchApp {
                     ui.separator();
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("Built-in HTTP / JSON LAN Search Server")
-                            .strong()
-                            .size(12.5),
+                        egui::RichText::new(loc.tr(
+                            "options.servers.title",
+                            "Built-in HTTP / JSON LAN Search Server",
+                        ))
+                        .strong()
+                        .size(12.5),
                     );
                     if self.is_standalone_walk {
                         ui.label(
-                            egui::RichText::new("HTTP server requires running with the background service.")
-                                .size(11.5)
-                                .color(p.text_muted),
+                            egui::RichText::new(loc.tr(
+                                "options.servers.requires_service",
+                                "HTTP server requires running with the background service.",
+                            ))
+                            .size(11.5)
+                            .color(p.text_muted),
                         );
                     } else {
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.http_enabled, "Enable HTTP Server");
-                            ui.label("Bind:");
+                            ui.checkbox(
+                                &mut self.http_enabled,
+                                loc.tr("options.servers.enable_http", "Enable HTTP Server"),
+                            );
+                            ui.label(loc.tr("options.servers.bind", "Bind:"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.http_bind_addr)
                                     .desired_width(145.0),
                             );
-                            if ui.button("Apply").clicked() {
+                            if ui.button(loc.tr("dialog.common.apply", "Apply")).clicked() {
                                 let en = self.http_enabled;
                                 let addr = self.http_bind_addr.clone();
                                 self.dispatch_set_http_config(en, addr);
@@ -4413,20 +4841,27 @@ impl SearchApp {
                                 p.text_muted
                             };
                             ui.label(
-                                egui::RichText::new(if self.http_running { "Running" } else { "Off" })
-                                    .size(11.5)
-                                    .color(dot_col),
+                                egui::RichText::new(if self.http_running {
+                                    loc.tr("options.servers.running", "Running")
+                                } else {
+                                    loc.tr("options.servers.off", "Off")
+                                })
+                                .size(11.5)
+                                .color(dot_col),
                             );
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.etp_enabled, "Enable ETP/FTP Server");
-                            ui.label("Bind:");
+                            ui.checkbox(
+                                &mut self.etp_enabled,
+                                loc.tr("options.servers.enable_etp", "Enable ETP/FTP Server"),
+                            );
+                            ui.label(loc.tr("options.servers.bind", "Bind:"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.etp_bind_addr)
                                     .desired_width(145.0),
                             );
-                            if ui.button("Apply").clicked() {
+                            if ui.button(loc.tr("dialog.common.apply", "Apply")).clicked() {
                                 let en = self.etp_enabled;
                                 let addr = self.etp_bind_addr.clone();
                                 self.dispatch_set_etp_config(en, addr);
@@ -4437,9 +4872,13 @@ impl SearchApp {
                                 p.text_muted
                             };
                             ui.label(
-                                egui::RichText::new(if self.etp_running { "Running" } else { "Off" })
-                                    .size(11.5)
-                                    .color(dot_col),
+                                egui::RichText::new(if self.etp_running {
+                                    loc.tr("options.servers.running", "Running")
+                                } else {
+                                    loc.tr("options.servers.off", "Off")
+                                })
+                                .size(11.5)
+                                .color(dot_col),
                             );
                         });
                     }
@@ -4449,17 +4888,31 @@ impl SearchApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Fast Content Index Folders (Trigram Index for content:)")
-                                .strong()
-                                .size(12.5),
+                            egui::RichText::new(loc.tr(
+                                "options.content.title",
+                                "Fast Content Index Folders (Trigram Index for content:)",
+                            ))
+                            .strong()
+                            .size(12.5),
                         );
                         if self.content_roots_loading {
-                            ui.label(egui::RichText::new("Building...").size(11.5).color(p.accent_blue));
+                            ui.label(
+                                egui::RichText::new(loc.tr(
+                                    "options.content.building",
+                                    "Building...",
+                                ))
+                                .size(11.5)
+                                .color(p.accent_blue),
+                            );
                         } else if self.content_indexed_files > 0 {
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "{} text files indexed",
-                                    format_thousands(self.content_indexed_files)
+                                egui::RichText::new(loc.tr_fmt(
+                                    "options.content.files_count",
+                                    "{count} text files indexed",
+                                    &[(
+                                        "count",
+                                        &format_thousands(self.content_indexed_files),
+                                    )],
                                 ))
                                 .size(11.5)
                                 .color(p.status_ok),
@@ -4468,18 +4921,27 @@ impl SearchApp {
                     });
                     if self.is_standalone_walk {
                         ui.label(
-                            egui::RichText::new("Fast trigram content indexing requires the background service.")
-                                .size(11.5)
-                                .color(p.text_muted),
+                            egui::RichText::new(loc.tr(
+                                "options.content.requires_service",
+                                "Fast trigram content indexing requires the background service.",
+                            ))
+                            .size(11.5)
+                            .color(p.text_muted),
                         );
                     } else {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_content_root_draft)
                                     .desired_width(300.0)
-                                    .hint_text(r"e.g. H:\Programming\Main Projects"),
+                                    .hint_text(loc.tr(
+                                        "options.content.hint",
+                                        r"e.g. H:\Programming\Main Projects",
+                                    )),
                             );
-                            if ui.button("Add Folder").clicked() {
+                            if ui
+                                .button(loc.tr("options.includes.add", "Add Folder"))
+                                .clicked()
+                            {
                                 let p_str = self.new_content_root_draft.trim().to_string();
                                 if !p_str.is_empty() && !self.content_root_paths.contains(&p_str) {
                                     let mut next = self.content_root_paths.clone();
@@ -4488,7 +4950,10 @@ impl SearchApp {
                                     self.dispatch_set_content_roots(next);
                                 }
                             }
-                            if ui.button("Rebuild").clicked() {
+                            if ui
+                                .button(loc.tr("options.content.rebuild", "Rebuild"))
+                                .clicked()
+                            {
                                 let next = self.content_root_paths.clone();
                                 self.dispatch_set_content_roots(next);
                             }
@@ -4499,9 +4964,12 @@ impl SearchApp {
                             .show(ui, |ui| {
                                 if self.content_root_paths.is_empty() {
                                     ui.label(
-                                        egui::RichText::new("No scoped content folders configured (content: scans files on demand).")
-                                            .size(11.5)
-                                            .color(p.text_muted),
+                                        egui::RichText::new(loc.tr(
+                                            "options.content.empty",
+                                            "No scoped content folders configured (content: scans files on demand).",
+                                        ))
+                                        .size(11.5)
+                                        .color(p.text_muted),
                                     );
                                 }
                                 let mut rem_idx = None;
@@ -4511,7 +4979,10 @@ impl SearchApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.small_button("Remove").clicked() {
+                                                if ui
+                                                    .small_button(loc.tr("dialog.common.remove", "Remove"))
+                                                    .clicked()
+                                                {
                                                     rem_idx = Some(i);
                                                 }
                                             },
@@ -4531,22 +5002,37 @@ impl SearchApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         save_cfg |= ui
-                            .checkbox(&mut self.config.show_ext_col, "Ext")
+                            .checkbox(
+                                &mut self.config.show_ext_col,
+                                loc.tr("table.col.ext", "Ext"),
+                            )
                             .changed();
                         save_cfg |= ui
-                            .checkbox(&mut self.config.show_attr_col, "Attributes")
+                            .checkbox(
+                                &mut self.config.show_attr_col,
+                                loc.tr("table.col.attr", "Attr"),
+                            )
                             .changed();
                         save_cfg |= ui
-                            .checkbox(&mut self.config.show_pathlen_col, "Path Len")
+                            .checkbox(
+                                &mut self.config.show_pathlen_col,
+                                loc.tr("table.col.path_len", "Path Len"),
+                            )
                             .changed();
                         save_cfg |= ui
-                            .checkbox(&mut self.config.show_size_col, "Size")
+                            .checkbox(
+                                &mut self.config.show_size_col,
+                                loc.tr("table.col.size", "Size"),
+                            )
                             .changed();
                         save_cfg |= ui
-                            .checkbox(&mut self.config.show_mod_col, "Modified")
+                            .checkbox(
+                                &mut self.config.show_mod_col,
+                                loc.tr("details.modified", "Modified"),
+                            )
                             .changed();
                         ui.add_space(8.0);
-                        ui.label("Unit:");
+                        ui.label(loc.tr("options.unit_label", "Unit:"));
                         egui::ComboBox::from_id_salt("opt_size_unit")
                             .selected_text(self.config.size_unit.label())
                             .width(120.0)
@@ -4568,7 +5054,10 @@ impl SearchApp {
                         if ui
                             .checkbox(
                                 &mut ctx_en,
-                                "Add \"Search with Anything\" to Windows Explorer folder context menu",
+                                loc.tr(
+                                    "options.explorer_menu",
+                                    "Add \"Search with Anything\" to Windows Explorer folder context menu",
+                                ),
                             )
                             .changed()
                         {
@@ -4576,33 +5065,60 @@ impl SearchApp {
                                 Ok(()) => {
                                     self.explorer_menu_enabled = ctx_en;
                                     self.set_toast(if ctx_en {
-                                        "Added Explorer context menu entry"
+                                        loc.tr(
+                                            "toast.explorer_added",
+                                            "Added Explorer context menu entry",
+                                        )
+                                        .to_owned()
                                     } else {
-                                        "Removed Explorer context menu entry"
+                                        loc.tr(
+                                            "toast.explorer_removed",
+                                            "Removed Explorer context menu entry",
+                                        )
+                                        .to_owned()
                                     });
                                 }
                                 Err(e) => {
-                                    self.set_toast(format!("Explorer menu error: {e}"));
+                                    self.set_toast(loc.tr_fmt(
+                                        "toast.explorer_error",
+                                        "Explorer menu error: {error}",
+                                        &[("error", &e)],
+                                    ));
                                 }
                             }
                         }
                     }
                     if AppConfig::is_portable() {
                         ui.label(
-                            egui::RichText::new("Portable Mode active (saving config.ini next to executable)")
-                                .size(11.0)
-                                .color(p.status_ok),
+                            egui::RichText::new(loc.tr(
+                                "options.portable_active",
+                                "Portable Mode active (saving config.ini next to executable)",
+                            ))
+                            .size(11.0)
+                            .color(p.status_ok),
                         );
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Manage Excludes...").clicked() {
+                        if ui
+                            .button(loc.tr("options.manage_excludes", "Manage Excludes..."))
+                            .clicked()
+                        {
                             self.show_excludes_dialog = true;
                         }
-                        if ui.button("Manage Custom Filters...").clicked() {
+                        if ui
+                            .button(loc.tr(
+                                "options.manage_filters",
+                                "Manage Custom Filters...",
+                            ))
+                            .clicked()
+                        {
                             self.show_custom_filters_dialog = true;
                         }
-                        if ui.button("Manage Bookmarks...").clicked() {
+                        if ui
+                            .button(loc.tr("options.manage_bookmarks", "Manage Bookmarks..."))
+                            .clicked()
+                        {
                             self.show_bookmarks_dialog = true;
                         }
                     });
@@ -4618,23 +5134,24 @@ impl SearchApp {
         if self.show_export_dialog {
             let mut open = self.show_export_dialog;
             let mut do_export = false;
-            egui::Window::new("Export Results")
+            egui::Window::new(loc.tr("dialog.export.title", "Export Results"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .fixed_size(Vec2::new(500.0, 175.0))
                 .show(ctx, |ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Export all {} matched objects cleanly in background",
-                            format_thousands(self.total_hits)
+                        egui::RichText::new(loc.tr_fmt(
+                            "dialog.export.subtitle",
+                            "Export all {count} matched objects cleanly in background",
+                            &[("count", &format_thousands(self.total_hits))],
                         ))
                         .size(12.0)
                         .color(p.text_secondary),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label("Format:");
+                        ui.label(loc.tr("dialog.export.format", "Format:"));
                         for (fmt, lbl) in [
                             (ExportFormat::Csv, "CSV"),
                             (ExportFormat::Efu, "EFU"),
@@ -4659,15 +5176,25 @@ impl SearchApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(!self.export_loading, egui::Button::new("Save All Matches"))
+                            .add_enabled(
+                                !self.export_loading,
+                                egui::Button::new(loc.tr("dialog.export.save", "Save All Matches")),
+                            )
                             .clicked()
                         {
                             do_export = true;
                         }
                         if self.export_loading {
-                            ui.label(egui::RichText::new("Exporting...").size(11.5).color(p.accent_blue));
+                            ui.label(
+                                egui::RichText::new(loc.tr(
+                                    "dialog.export.loading",
+                                    "Exporting...",
+                                ))
+                                .size(11.5)
+                                .color(p.accent_blue),
+                            );
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(loc.tr("dialog.common.cancel", "Cancel")).clicked() {
                             self.show_export_dialog = false;
                         }
                     });
@@ -4682,33 +5209,47 @@ impl SearchApp {
         if self.show_efu_dialog {
             let mut open = self.show_efu_dialog;
             let mut do_open = false;
-            egui::Window::new("Open File List (.efu)")
+            egui::Window::new(loc.tr("dialog.efu.title", "Open File List (.efu)"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .fixed_size(Vec2::new(490.0, 145.0))
                 .show(ctx, |ui| {
                     ui.label(
-                        egui::RichText::new("Load an exported .efu snapshot cleanly into memory without touching live disk:")
-                            .size(12.0)
-                            .color(p.text_secondary),
+                        egui::RichText::new(loc.tr(
+                            "dialog.efu.desc",
+                            "Load an exported .efu snapshot cleanly into memory without touching live disk:",
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
                     );
                     ui.add_space(6.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.efu_path_draft)
                             .desired_width(f32::INFINITY)
-                            .hint_text(r"Path to .efu file (e.g. C:\Users\...\anything-export.efu)"),
+                            .hint_text(loc.tr(
+                                "dialog.efu.hint",
+                                r"Path to .efu file (e.g. C:\Users\...\anything-export.efu)",
+                            )),
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Open File List").clicked() && !self.efu_path_draft.trim().is_empty() {
+                        if ui
+                            .button(loc.tr("dialog.efu.open", "Open File List"))
+                            .clicked()
+                            && !self.efu_path_draft.trim().is_empty()
+                        {
                             do_open = true;
                         }
-                        if self.active_efu_path.is_some() && ui.button("Close Active File List").clicked() {
+                        if self.active_efu_path.is_some()
+                            && ui
+                                .button(loc.tr("dialog.efu.close", "Close Active File List"))
+                                .clicked()
+                        {
                             self.dispatch_close_efu();
                             self.show_efu_dialog = false;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(loc.tr("dialog.common.cancel", "Cancel")).clicked() {
                             self.show_efu_dialog = false;
                         }
                     });
@@ -4723,98 +5264,116 @@ impl SearchApp {
 
         if self.show_help_dialog {
             let mut open = self.show_help_dialog;
-            egui::Window::new("Help: Keyboard Shortcuts & Query Syntax")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .fixed_size(Vec2::new(560.0, 440.0))
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.label(egui::RichText::new("Keyboard Navigation & Shortcuts").strong().size(13.0));
-                        ui.add_space(4.0);
-                        egui::Grid::new("help_shortcuts_grid")
-                            .num_columns(2)
-                            .spacing([20.0, 4.0])
-                            .show(ui, |ui| {
-                                for (k, v) in [
-                                    (self.config.hotkey.label(), "Show / Hide Anything globally"),
-                                    ("Ctrl+L / Ctrl+F", "Focus search box"),
-                                    ("Ctrl+T / Ctrl+W", "New search tab / Close current tab"),
-                                    ("Down (in search)", "Move focus into results table"),
-                                    ("Up / Down / PgUp / PgDn", "Navigate rows (Shift+Arrows range select)"),
-                                    ("Home / End", "Jump to top / bottom result"),
-                                    ("Ctrl+A / Ctrl+Shift+A", "Select all loaded rows"),
-                                    ("Enter / Ctrl+Enter", "Open selected item / Open folder in Explorer"),
-                                    ("Ctrl+C / Ctrl+Shift+C", "Copy selected file(s) / Copy full path(s)"),
-                                    ("F2 / Ctrl+Z / Del", "Rename or Batch Rename / Undo rename / Recycle Bin"),
-                                    ("Ctrl+I / Ctrl+U / Ctrl+R", "Toggle Match Case / Match Path / Regex"),
-                                    ("Ctrl+B", "Toggle Whole Word match"),
-                                    ("Ctrl+D / Ctrl+Shift+B", "Add bookmark / Organize bookmarks"),
-                                    ("Ctrl+Shift+F", "Organize custom filter pills"),
-                                    ("Ctrl+S / Ctrl+O", "Export ALL matches / Open .efu File List"),
-                                    ("Alt+P", "Toggle Details & Preview pane"),
-                                    ("Ctrl+P", "Open Options (Theme, Hotkey, Include folders)"),
-                                    ("F5 / Esc / F1", "Refresh / Clear filters or close / Toggle this Help"),
-                                ] {
-                                    ui.label(egui::RichText::new(k).monospace().size(11.5));
-                                    ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
-                                    ui.end_row();
-                                }
-                            });
+            egui::Window::new(loc.tr(
+                "help.title",
+                "Help: Keyboard Shortcuts & Query Syntax",
+            ))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(Vec2::new(560.0, 440.0))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(loc.tr(
+                            "help.shortcuts_title",
+                            "Keyboard Navigation & Shortcuts",
+                        ))
+                        .strong()
+                        .size(13.0),
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("help_shortcuts_grid")
+                        .num_columns(2)
+                        .spacing([20.0, 4.0])
+                        .show(ui, |ui| {
+                            for (k, v) in [
+                                (self.config.hotkey.label(), loc.tr("help.shortcut.toggle", "Show / Hide Anything globally")),
+                                ("Ctrl+L / Ctrl+F", loc.tr("help.shortcut.focus", "Focus search box")),
+                                ("Ctrl+T / Ctrl+W", loc.tr("help.shortcut.tabs", "New search tab / Close current tab")),
+                                ("Down (in search)", loc.tr("help.shortcut.down_focus", "Move focus into results table")),
+                                ("Up / Down / PgUp / PgDn", loc.tr("help.shortcut.nav", "Navigate rows (Shift+Arrows range select)")),
+                                ("Home / End", loc.tr("help.shortcut.home_end", "Jump to top / bottom result")),
+                                ("Ctrl+A / Ctrl+Shift+A", loc.tr("help.shortcut.select_all", "Select all loaded rows")),
+                                ("Enter / Ctrl+Enter", loc.tr("help.shortcut.open", "Open selected item / Open folder in Explorer")),
+                                ("Ctrl+C / Ctrl+Shift+C", loc.tr("help.shortcut.copy", "Copy selected file(s) / Copy full path(s)")),
+                                ("F2 / Ctrl+Z / Del", loc.tr("help.shortcut.rename_del", "Rename or Batch Rename / Undo rename / Recycle Bin")),
+                                ("Ctrl+I / Ctrl+U / Ctrl+R", loc.tr("help.shortcut.modes", "Toggle Match Case / Match Path / Regex")),
+                                ("Ctrl+B", loc.tr("help.shortcut.word", "Toggle Whole Word match")),
+                                ("Ctrl+D / Ctrl+Shift+B", loc.tr("help.shortcut.bookmarks", "Add bookmark / Organize bookmarks")),
+                                ("Ctrl+Shift+F", loc.tr("help.shortcut.filters", "Organize custom filter pills")),
+                                ("Ctrl+S / Ctrl+O", loc.tr("help.shortcut.export_efu", "Export ALL matches / Open .efu File List")),
+                                ("Alt+P", loc.tr("help.shortcut.preview", "Toggle Details & Preview pane")),
+                                ("Ctrl+P", loc.tr("help.shortcut.options", "Open Options (Theme, Hotkey, Include folders)")),
+                                ("F5 / Esc / F1", loc.tr("help.shortcut.refresh", "Refresh / Clear filters or close / Toggle this Help")),
+                            ] {
+                                ui.label(egui::RichText::new(k).monospace().size(11.5));
+                                ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
+                                ui.end_row();
+                            }
+                        });
 
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Search Query Syntax").strong().size(13.0));
-                        ui.add_space(4.0);
-                        egui::Grid::new("help_syntax_grid")
-                            .num_columns(2)
-                            .spacing([20.0, 4.0])
-                            .show(ui, |ui| {
-                                for (k, v) in [
-                                    ("foo bar | baz !tmp", "AND (space), OR (|), NOT (!), grouping (...)"),
-                                    ("ext:rs;toml;pdf", "Match one or more file extensions"),
-                                    ("size:>50mb  size:>1pb", "Size filter (b, kb..eb, pib/eib, bit/kbit..ebit)"),
-                                    ("dm:today  dm:2026-01-01", "Modified date (today, yesterday, thisweek, YYYY-MM-DD)"),
-                                    ("path:projects", "Match substring in full path"),
-                                    ("file: / dir:", "Match files only / folders only"),
-                                    ("fuzzy:query", "Fuzzy match (or toggle Fuzzy pill)"),
-                                    ("regex:^lib_.*\\.rs$", "Regular expression match"),
-                                    ("ww:main  case:README", "Inline whole-word / case-sensitive term"),
-                                    ("content:\"TODO\"", "Search UTF-8 / UTF-16 file contents (<= 32 MB, skips cloud files)"),
-                                    ("width:>=1920 height:1080", "Image dimensions (PNG, JPEG, GIF, BMP, WebP)"),
-                                    ("empty: / childcount:>10", "Empty folders/files or immediate folder child count"),
-                                    ("depth:<=3 / attrib:h", "Folder hierarchy depth or hidden/system/dir flags"),
-                                ] {
-                                    ui.label(egui::RichText::new(k).monospace().size(11.5));
-                                    ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
-                                    ui.end_row();
-                                }
-                            });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(loc.tr("help.syntax_title", "Search Query Syntax"))
+                            .strong()
+                            .size(13.0),
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("help_syntax_grid")
+                        .num_columns(2)
+                        .spacing([20.0, 4.0])
+                        .show(ui, |ui| {
+                            for (k, v) in [
+                                ("foo bar | baz !tmp", loc.tr("help.syntax.bool", "AND (space), OR (|), NOT (!), grouping (...)")),
+                                ("ext:rs;toml;pdf", loc.tr("help.syntax.ext", "Match one or more file extensions")),
+                                ("size:>50mb  size:>1pb", loc.tr("help.syntax.size", "Size filter (b, kb..eb, pib/eib, bit/kbit..ebit)")),
+                                ("dm:today  dm:2026-01-01", loc.tr("help.syntax.dm", "Modified date (today, yesterday, thisweek, YYYY-MM-DD)")),
+                                ("path:projects", loc.tr("help.syntax.path", "Match substring in full path")),
+                                ("file: / dir:", loc.tr("help.syntax.file_dir", "Match files only / folders only")),
+                                ("fuzzy:query", loc.tr("help.syntax.fuzzy", "Fuzzy match (or toggle Fuzzy pill)")),
+                                ("regex:^lib_.*\\.rs$", loc.tr("help.syntax.regex", "Regular expression match")),
+                                ("ww:main  case:README", loc.tr("help.syntax.ww_case", "Inline whole-word / case-sensitive term")),
+                                ("content:\"TODO\"", loc.tr("help.syntax.content", "Search UTF-8 / UTF-16 file contents (<= 32 MB, skips cloud files)")),
+                                ("width:>=1920 height:1080", loc.tr("help.syntax.dims", "Image dimensions (PNG, JPEG, GIF, BMP, WebP)")),
+                                ("empty: / childcount:>10", loc.tr("help.syntax.empty_cc", "Empty folders/files or immediate folder child count")),
+                                ("depth:<=3 / attrib:h", loc.tr("help.syntax.depth_attrib", "Folder hierarchy depth or hidden/system/dir flags")),
+                            ] {
+                                ui.label(egui::RichText::new(k).monospace().size(11.5));
+                                ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
+                                ui.end_row();
+                            }
+                        });
 
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new("About & License").strong().size(13.0));
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Anything v{} ({}) — GNU GPLv3",
-                                env!("CARGO_PKG_VERSION"),
-                                APP_ID,
-                            ))
-                            .size(11.5)
-                            .color(p.text_primary),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Copyright (C) 2026 HrshD1eux <hrshd1eux@proton.me>. All rights reserved. Licensed under GNU GPL v3.0.",
-                            )
-                            .size(11.0)
-                            .color(p.text_muted),
-                        );
-                    });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(loc.tr("help.about_title", "About & License"))
+                            .strong()
+                            .size(13.0),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Anything v{} ({}) — GNU GPLv3",
+                            env!("CARGO_PKG_VERSION"),
+                            APP_ID,
+                        ))
+                        .size(11.5)
+                        .color(p.text_primary),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Copyright (C) 2026 HrshD1eux <hrshd1eux@proton.me>. All rights reserved. Licensed under GNU GPL v3.0.",
+                        )
+                        .size(11.0)
+                        .color(p.text_muted),
+                    );
                 });
+            });
             if !open {
                 self.show_help_dialog = false;
             }
@@ -4822,76 +5381,86 @@ impl SearchApp {
 
         if self.show_status_dialog {
             let mut open = self.show_status_dialog;
-            egui::Window::new("Index Status & Query Reference")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .fixed_size(Vec2::new(450.0, 360.0))
-                .show(ctx, |ui| {
-                    if let Some(info) = &self.daemon_status {
-                        if let Some(err) = &info.error {
-                            ui.label(egui::RichText::new(err).color(p.status_err));
-                        } else {
-                            egui::Grid::new("status_grid")
-                                .num_columns(2)
-                                .spacing([16.0, 5.0])
-                                .show(ui, |ui| {
-                                    ui.label("Indexed Objects:");
-                                    ui.label(format_thousands(info.total_indexed));
-                                    ui.end_row();
-                                    ui.label("Volumes:");
-                                    ui.label(if info.volumes.is_empty() {
-                                        "-".into()
-                                    } else {
-                                        info.volumes.join(", ")
-                                    });
-                                    ui.end_row();
-                                    ui.label("Index Memory:");
-                                    ui.label(format!("{:.1} MB", info.memory_mb));
-                                    ui.end_row();
-                                    ui.label("Revision:");
-                                    ui.label(info.revision.to_string());
-                                    ui.end_row();
-                                    ui.label("State:");
-                                    ui.label(if info.indexing { "Scanning" } else { "Ready" });
-                                    ui.end_row();
-                                });
-                        }
-                    }
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    egui::Grid::new("syntax_ref")
-                        .num_columns(2)
-                        .spacing([14.0, 4.0])
-                        .show(ui, |ui| {
-                            for (k, v) in [
-                                ("ext:rs;toml", "Filter by extension"),
-                                ("size:>50mb", "Size filter (b, kb, mb, gb)"),
-                                ("dm:today", "Modified today / yesterday / thisweek"),
-                                ("fuzzy:main", "Fuzzy match (or toggle Fuzzy pill)"),
-                                ("content:\"TODO\"", "Grep file contents (files <= 32 MB)"),
-                                ("regex:^lib", "Regular expression match"),
-                                ("Ctrl+D / F2 / Del", "Bookmark / Rename / Recycle Bin"),
-                                ("Ctrl+C / Drag", "Copy file (CF_HDROP) / Drag to Explorer"),
-                            ] {
-                                ui.label(egui::RichText::new(k).monospace().size(11.5));
-                                ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
+            egui::Window::new(loc.tr(
+                "dialog.status.title",
+                "Index Status & Query Reference",
+            ))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(Vec2::new(450.0, 360.0))
+            .show(ctx, |ui| {
+                if let Some(info) = &self.daemon_status {
+                    if let Some(err) = &info.error {
+                        ui.label(egui::RichText::new(err).color(p.status_err));
+                    } else {
+                        egui::Grid::new("status_grid")
+                            .num_columns(2)
+                            .spacing([16.0, 5.0])
+                            .show(ui, |ui| {
+                                ui.label(loc.tr("dialog.status.indexed", "Indexed Objects:"));
+                                ui.label(format_thousands(info.total_indexed));
                                 ui.end_row();
-                            }
-                        });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Refresh").clicked() {
-                            self.query_daemon_status();
-                        }
-                        if ui.button("Hide to Tray").clicked() {
-                            self.window_visible = false;
-                            self.show_status_dialog = false;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                ui.label(loc.tr("dialog.status.volumes", "Volumes:"));
+                                ui.label(if info.volumes.is_empty() {
+                                    "-".into()
+                                } else {
+                                    info.volumes.join(", ")
+                                });
+                                ui.end_row();
+                                ui.label(loc.tr("dialog.status.memory", "Index Memory:"));
+                                ui.label(format!("{:.1} MB", info.memory_mb));
+                                ui.end_row();
+                                ui.label(loc.tr("dialog.status.revision", "Revision:"));
+                                ui.label(info.revision.to_string());
+                                ui.end_row();
+                                ui.label(loc.tr("dialog.status.state", "State:"));
+                                ui.label(if info.indexing {
+                                    loc.tr("dialog.status.scanning", "Scanning")
+                                } else {
+                                    loc.tr("dialog.status.ready", "Ready")
+                                });
+                                ui.end_row();
+                            });
+                    }
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                egui::Grid::new("syntax_ref")
+                    .num_columns(2)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        for (k, v) in [
+                            ("ext:rs;toml", loc.tr("help.syntax.ext", "Match one or more file extensions")),
+                            ("size:>50mb", loc.tr("help.syntax.size", "Size filter (b, kb..eb, pib/eib, bit/kbit..ebit)")),
+                            ("dm:today", loc.tr("help.syntax.dm", "Modified date (today, yesterday, thisweek, YYYY-MM-DD)")),
+                            ("fuzzy:main", loc.tr("help.syntax.fuzzy", "Fuzzy match (or toggle Fuzzy pill)")),
+                            ("content:\"TODO\"", loc.tr("help.syntax.content", "Search UTF-8 / UTF-16 file contents (<= 32 MB, skips cloud files)")),
+                            ("regex:^lib", loc.tr("help.syntax.regex", "Regular expression match")),
+                            ("Ctrl+D / F2 / Del", loc.tr("help.shortcut.rename_del", "Rename or Batch Rename / Undo rename / Recycle Bin")),
+                            ("Ctrl+C / Drag", loc.tr("help.shortcut.copy", "Copy selected file(s) / Copy full path(s)")),
+                        ] {
+                            ui.label(egui::RichText::new(k).monospace().size(11.5));
+                            ui.label(egui::RichText::new(v).size(11.5).color(p.text_secondary));
+                            ui.end_row();
                         }
                     });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(loc.tr("du.refresh", "Refresh")).clicked() {
+                        self.query_daemon_status();
+                    }
+                    if ui
+                        .button(loc.tr("dialog.status.hide_tray", "Hide to Tray"))
+                        .clicked()
+                    {
+                        self.window_visible = false;
+                        self.show_status_dialog = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
                 });
+            });
             if !open {
                 self.show_status_dialog = false;
             }
@@ -5061,44 +5630,64 @@ enum RowAction {
     OpenTerminal,
 }
 
-fn context_menu_items(ui: &mut egui::Ui, name: &str, full_path: &str) -> Option<RowAction> {
+fn context_menu_items(
+    ui: &mut egui::Ui,
+    name: &str,
+    full_path: &str,
+    loc: &LocaleCatalog,
+) -> Option<RowAction> {
     let mut act = None;
-    if ui.button("Open").clicked() {
+    if ui.button(loc.tr("menu.open", "Open")).clicked() {
         shell::open_item(full_path);
         ui.close_menu();
     }
-    if ui.button("Show in File Explorer").clicked() {
+    if ui
+        .button(loc.tr("menu.reveal", "Show in File Explorer"))
+        .clicked()
+    {
         shell::reveal_in_explorer(full_path);
         ui.close_menu();
     }
-    if ui.button("Open Terminal Here").clicked() {
+    if ui
+        .button(loc.tr("menu.open_terminal", "Open Terminal Here"))
+        .clicked()
+    {
         act = Some(RowAction::OpenTerminal);
         ui.close_menu();
     }
     ui.separator();
-    if ui.button("Copy File (CF_HDROP)\tCtrl+C").clicked() {
+    if ui
+        .button(loc.tr("menu.copy_file", "Copy File (CF_HDROP)\tCtrl+C"))
+        .clicked()
+    {
         act = Some(RowAction::CopyFile);
         ui.close_menu();
     }
-    if ui.button("Copy Full Path\tCtrl+Shift+C").clicked() {
+    if ui
+        .button(loc.tr("menu.copy_path", "Copy Full Path\tCtrl+Shift+C"))
+        .clicked()
+    {
         act = Some(RowAction::CopyPath);
         ui.close_menu();
     }
-    if ui.button("Copy Name").clicked() {
+    if ui.button(loc.tr("menu.copy_name", "Copy Name")).clicked() {
         ui.ctx().copy_text(name.to_string());
         ui.close_menu();
     }
     ui.separator();
-    if ui.button("Rename\tF2").clicked() {
+    if ui.button(loc.tr("menu.rename", "Rename\tF2")).clicked() {
         act = Some(RowAction::Rename);
         ui.close_menu();
     }
-    if ui.button("Move to Recycle Bin\tDel").clicked() {
+    if ui
+        .button(loc.tr("menu.delete", "Move to Recycle Bin\tDel"))
+        .clicked()
+    {
         act = Some(RowAction::Delete);
         ui.close_menu();
     }
     ui.separator();
-    if ui.button("Properties").clicked() {
+    if ui.button(loc.tr("menu.properties", "Properties")).clicked() {
         shell::show_properties(full_path);
         ui.close_menu();
     }

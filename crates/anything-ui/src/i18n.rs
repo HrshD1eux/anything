@@ -5,6 +5,7 @@ pub const EMBEDDED_EN_JSON: &str = include_str!("../locales/en.json");
 
 #[derive(Debug, Clone)]
 pub struct LocaleCatalog {
+    #[allow(dead_code)]
     pub code: String,
     pub display_name: String,
     strings: HashMap<String, String>,

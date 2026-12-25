@@ -8,7 +8,7 @@ Anything indexes Windows NTFS volumes directly from the raw `$MFT` and keeps cha
 
 - [Official Website](https://hrshd1eux.github.io/anything/): Feature overview, measured benchmarks, query syntax, FAQ, and direct downloads.
 - [Comprehensive Technical Reference](https://hrshd1eux.github.io/anything/llms-full.txt): Crate architecture, CLI usage, HTTP/JSON search API schema, full query grammar, and measured hardware benchmarks.
-- [Machine-Readable Release & Action Catalog](https://hrshd1eux.github.io/anything/catalog.json): Structured JSON metadata with exact v0.4.4 release assets, SHA-256 verification commands, and package manager install actions.
+- [Machine-Readable Release & Action Catalog](https://hrshd1eux.github.io/anything/catalog.json): Structured JSON metadata with exact v0.6.3 release assets, SHA-256 verification commands, and package manager install actions.
 - [GitHub Repository](https://github.com/HrshD1eux/anything): Complete Rust source workspace, CI/CD release workflows, and package manifests.
 - [Privacy, Terms & Legal](https://hrshd1eux.github.io/anything/legal.html): GPL-3.0 notices, RSA-4096 `SHA256SUMS.txt.sig` verification, and contact (`hrshd1eux@proton.me`).
 

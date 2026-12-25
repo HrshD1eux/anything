@@ -1,7 +1,7 @@
 # Anything — Complete Technical & Agent Reference
 
 - **App ID:** `com.hrshd1eux.anything`
-- **Current Version:** `0.4.4`
+- **Current Version:** `0.6.3`
 - **License:** GNU General Public License v3.0 (`GPL-3.0-only`)
 - **Author & Contact:** HrshD1eux (`hrshd1eux@proton.me`)
 - **Website:** https://hrshd1eux.github.io/anything/
@@ -11,13 +11,13 @@
 
 | Crate | Purpose |
 |---|---|
-| `crates/anything-core` | Compact Structure-of-Arrays `SearchIndex` (split `name_offsets: Vec<u32>` + `name_lens: Vec<u16>`, `shrink_to_fit()` -> `90.35 B/entry`), SIMD ASCII case-insensitive substring matching (`memchr2`), `FolderDeltaLog` / `FolderDeltaBatch` for `O(depth)` folder totals, `ANYIDX05` binary snapshots via `rkyv`. |
+| `crates/anything-core` | Compact Structure-of-Arrays `SearchIndex` (paged `FrnTable`, 32-bit size/timestamp compaction with sparse >4 GiB overrides, `shrink_to_fit()` -> `60.27 B/entry`), single-pass SIMD ASCII case-insensitive substring matching (`memchr`/`memchr2`), `FolderDeltaLog` / `FolderDeltaBatch` for `O(depth)` folder totals, `ANYIDX07` binary snapshots via `rkyv`. |
 | `crates/anything-fs` | Parallelized Windows raw `$MFT` parser (`rayon` chunks + 4 MB sequential extent reads via `FSCTL_GET_RETRIEVAL_POINTERS`, 512e/4Kn sector alignment, `$ATTRIBUTE_LIST`, WOF), USN Change Journal watcher, `ReadDirectoryChangesW`, and cross-platform recursive walk + live `notify` (`FSEvents` macOS / `inotify` Linux) watchers skipping sensitive browser/credential dirs (`.mozilla`, `.ssh`, `.gnupg`, `.aws`, etc.). |
-| `crates/anything-query` | Query AST parser/executor: booleans (` `, `|`, `!`, `(...)`), `ext:`, `size:`, `dm:`, `path:`, `fuzzy:` (`nucleo-matcher`), `regex:`, `ww:`, `case:`, `empty:`, `childcount:`, `depth:`/`parents:`, `attrib:h|s|d`, lock-free `width:`/`height:` image header checks (PNG/JPEG/GIF/BMP/WebP), lock-free UTF-8/UTF-16LE/BE `content:` scan (up to 32 MB/file), `O(depth)` `CachedFolderTotals::apply_deltas`, and two-stage `BLAKE3` duplicate finder. |
-| `crates/anything-ipc` | Versioned (`IPC_PROTOCOL_VERSION = 4`, `ANY2` framing) IPC over overlapped Windows Named Pipes (`\\.\pipe\anything`) and Unix Domain Sockets (`$XDG_RUNTIME_DIR/anything.sock`). |
-| `crates/anything-service` | Background daemon (`anything-service`): Windows SCM service (`--install`, `--uninstall`), explicit `--console`/`--walk` on non-Windows, `--http <addr>` loopback-hardened local web & `/api/search` JSON server (no wildcard CORS, blocks `Sec-Fetch-Site: cross-site` and cross-origin `Origin`, validates loopback `Host`), streaming exports (`CSV`/`EFU`/`TXT`/`M3U8`/`JSON`). |
-| `crates/anything-cli` | CLI client (`anything-cli`) supporting daemon queries, `--walk`, `--scan <DRIVE>`, `--sort`, `--fuzzy`, `--case`, `--match-path`, `--whole-word`, `--regex`, `--exclude`, `--status`, `--help`, `--version`. |
-| `crates/anything-ui` | `egui` / `eframe 0.31` GUI (`anything`): virtualized results (top 50,000 hits), inline highlights, file-type icon badges, multi-row selection, batch multi-rename (`F2`) with regex/{n}/case + `Ctrl+Z` undo, `CF_HDROP` drag-out/copy, `Open Terminal Here`, Disk Usage explorer, Duplicate Finder (`200`/`500`/`1000`/`All`), hot-swap themes (`Light`/`Dark`/`Classic`), configurable global hotkey (`Alt+Space`). |
+| `crates/anything-query` | Query AST parser/executor: booleans (` `, `|`, `!`, `(...)`), `ext:`, `size:`, `dm:`, `path:`, `fuzzy:` (`nucleo-matcher`), `regex:`, `ww:`, `case:`, `empty:`, `childcount:`, `depth:`/`parents:`, `attrib:h|s|d`, lock-free `width:`/`height:` image header checks (PNG/JPEG/GIF/BMP/WebP), lock-free UTF-8/UTF-16LE/BE `content:` scan + scoped 3-byte trigram `ScopedContentIndex`, parallel Rayon top-K `fold`/`reduce` + prefix narrowing, `O(depth)` `CachedFolderTotals::apply_deltas`, and `Size+Name`/`SizeOnly`/`FuzzyName`/`SimilarImages` (`dHash`)/`AudioTags`/`BLAKE3` duplicate finder. |
+| `crates/anything-ipc` | Versioned (`IPC_PROTOCOL_VERSION = 6`, `ANY2` framing) IPC over overlapped Windows Named Pipes (`\\.\pipe\anything`) and Unix Domain Sockets (`$XDG_RUNTIME_DIR/anything.sock`). |
+| `crates/anything-service` | Background daemon (`anything-service`): Windows SCM service (`--install`, `--uninstall`), explicit `--console`/`--walk` on non-Windows, `--http <addr>` loopback-hardened local web & `/api/search` JSON server (no wildcard CORS, blocks `Sec-Fetch-Site: cross-site` and cross-origin `Origin`, validates loopback `Host`), opt-in `--etp <addr>`, persistent `empty_query_cache`, 64-entry prefix-narrowing cache, and streaming exports (`CSV`/`EFU`/`TXT`/`M3U8`/`JSON`). |
+| `crates/anything-cli` | CLI client (`anything-cli`) supporting daemon queries, interactive `--du [PATH]` / `ncdu` terminal TUI + `ncdu` JSON v1 `-o`/`-f` export/import, `--walk`, `--scan <DRIVE>`, `--sort`, `--fuzzy`, `--case`, `--match-path`, `--whole-word`, `--regex`, `--exclude`, `--status`, `--help`, `--version`. |
+| `crates/anything-ui` | `egui` / `eframe 0.31` GUI (`anything`): virtualized results (top 50,000 hits), inline highlights, file-type icon badges, multi-tab search (`Ctrl+T`/`Ctrl+W`), toggleable columns, 16 bundled UI languages, multi-row selection, batch multi-rename (`F2`) with regex/{n}/case + `Ctrl+Z` undo, `CF_HDROP` drag-out/copy, `Open Terminal Here`, Disk Usage explorer, Duplicate Finder (`200`/`500`/`1000`/`All`), hot-swap themes (`Light`/`Dark`/`Classic`), configurable global hotkey (`Alt+Space`). |
 
 ## 2. Directly Measured Benchmarks & Honest Trade-Offs
 
@@ -26,7 +26,7 @@
 - **Selective directory walk + queries (`System32`, 28,385 files):** `1,817 ms` cold `stat` walk (`2.2 MB` RAM), then `0.73 ms` (`size:>10mb`), `1.16 ms` (`notepad`), `2.74 ms` (`ext:exe;dll`), `5.01 ms` (multi-term) vs `580.8 ms` for warm `PowerShell Get-ChildItem -Recurse`.
 - **Duplicate grouping (28,385 items, `Size + Name`):** `6.56 ms` (500 groups in memory).
 - **Local HTTP JSON search (30,226 repo objects, `ext:rs`):** `0.348 ms`.
-- **Memory trade-off:** `90.35 B/entry` measured on 50,001 entries (~517 MB at 6M NTFS objects), higher than Win32-only C search tools (~250–350 MB) because Anything retains 64-bit physical disk allocation sizes and parent/sibling trees for `O(depth)` Disk Usage.
+- **Memory footprint:** `60.27 B/entry` measured on 50,001 entries (~345 MB projected at 6M NTFS objects) while retaining parent/sibling trees for `O(depth)` Disk Usage.
 - **Code signing caveat:** Windows binaries carry a self-issued Authenticode certificate (`CN=com.hrshd1eux.anything, O=HrshD1eux`), so Windows SmartScreen and macOS Gatekeeper may warn until a commercial OV/EV or Apple Developer ID cert is configured.
 
 ## 3. Search Query Syntax
