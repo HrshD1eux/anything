@@ -1,7 +1,7 @@
 # Anything — Complete Technical & Agent Reference
 
 - **App ID:** `com.hrshd1eux.anything`
-- **Current Version:** `0.8.0`
+- **Current Version:** `0.8.2`
 - **License:** GNU General Public License v3.0 (`GPL-3.0-only`)
 - **Author & Contact:** HrshD1eux (`hrshd1eux@proton.me`)
 - **Website:** https://hrshd1eux.github.io/anything/
