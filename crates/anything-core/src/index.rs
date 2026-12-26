@@ -288,12 +288,63 @@ pub struct SearchIndex {
     pub dead_name_bytes: usize,
     /// Monotonically incremented on any structural or metadata mutation.
     pub revision: u64,
+    /// Incremented only on structural/name/delete/parent mutations (unchanged by size/mtime edits).
+    pub struct_revision: u64,
     /// O(depth) folder-size delta queue consumed by Disk Usage analysis.
     pub delta_log: Mutex<FolderDeltaLog>,
-    /// Cached bitset marking hidden entries (deleted/orphaned or matching active excludes).
+    /// Incremental ID queue for patching `exclude_cache` without full 4M-entry rebuilds.
+    pub exclude_deltas: Mutex<CacheDeltaLog>,
+    /// Incremental ID queue for patching `name_order_cache` without re-sorting millions of entries.
+    pub name_order_deltas: Mutex<CacheDeltaLog>,
+    /// Cached bitset marking hidden entries (deleted/orphaned or excluded) + root placeholders.
     pub exclude_cache: Mutex<Option<std::sync::Arc<CachedExcludeMask>>>,
-    /// Cached per-directory sort ranks for `SortField::Path` keyed by `revision`.
+    /// Cached per-directory sort ranks for `SortField::Path` keyed by `struct_revision`.
     pub dir_rank_cache: Mutex<Option<std::sync::Arc<CachedDirRanks>>>,
+    /// Cached live+non-root entry order sorted by `(is_dir desc, name_ci asc)` for instant empty queries.
+    pub name_order_cache: Mutex<Option<std::sync::Arc<CachedNameOrder>>>,
+}
+
+#[derive(Debug, Default)]
+pub struct CacheDeltaLog {
+    pub needs_full_rebuild: bool,
+    pub base_revision: u64,
+    pub dirty_ids: Vec<u32>,
+}
+
+impl CacheDeltaLog {
+    const MAX_DIRTY: usize = 8_192;
+
+    #[inline]
+    pub fn mark_full_rebuild(&mut self) {
+        self.needs_full_rebuild = true;
+        self.dirty_ids.clear();
+    }
+
+    #[inline]
+    pub fn record(&mut self, id: u32) {
+        if self.needs_full_rebuild {
+            return;
+        }
+        if self.dirty_ids.len() >= Self::MAX_DIRTY {
+            self.mark_full_rebuild();
+        } else {
+            self.dirty_ids.push(id);
+        }
+    }
+
+    pub fn reset_at(&mut self, struct_revision: u64) {
+        self.needs_full_rebuild = false;
+        self.base_revision = struct_revision;
+        self.dirty_ids.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedNameOrder {
+    pub struct_revision: u64,
+    pub ids: std::sync::Arc<Vec<u32>>,
+    pub stale: rustc_hash::FxHashSet<u32>,
+    pub tail: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +360,7 @@ pub struct CachedExcludeMask {
     pub len: usize,
     pub excludes: Vec<String>,
     pub hidden_bits: Vec<u64>,
+    pub visible_count: usize,
 }
 
 impl CachedExcludeMask {
@@ -344,13 +396,37 @@ impl SearchIndex {
             live_count: 0,
             dead_name_bytes: 0,
             revision: 1,
+            struct_revision: 1,
             delta_log: Mutex::new(FolderDeltaLog {
                 needs_full_rebuild: true,
                 base_revision: 0,
                 batch: FolderDeltaBatch::default(),
             }),
+            exclude_deltas: Mutex::new(CacheDeltaLog {
+                needs_full_rebuild: true,
+                base_revision: 0,
+                dirty_ids: Vec::new(),
+            }),
+            name_order_deltas: Mutex::new(CacheDeltaLog {
+                needs_full_rebuild: true,
+                base_revision: 0,
+                dirty_ids: Vec::new(),
+            }),
             exclude_cache: Mutex::new(None),
             dir_rank_cache: Mutex::new(None),
+            name_order_cache: Mutex::new(None),
+        }
+    }
+
+    #[inline]
+    fn bump_struct_revision(&mut self, touch_exclude: Option<u32>, touch_name_order: Option<u32>) {
+        self.revision = self.revision.wrapping_add(1);
+        self.struct_revision = self.struct_revision.wrapping_add(1);
+        if let Some(id) = touch_exclude {
+            self.exclude_deltas.get_mut().record(id);
+        }
+        if let Some(id) = touch_name_order {
+            self.name_order_deltas.get_mut().record(id);
         }
     }
 
@@ -361,7 +437,9 @@ impl SearchIndex {
         self.frn_maps.push(FrnTable::default());
         self.extra_hardlinks.push(FxHashMap::default());
         self.delta_log.get_mut().mark_full_rebuild();
-        self.revision = self.revision.wrapping_add(1);
+        self.exclude_deltas.get_mut().mark_full_rebuild();
+        self.name_order_deltas.get_mut().mark_full_rebuild();
+        self.bump_struct_revision(None, None);
         id
     }
 
@@ -560,6 +638,10 @@ impl SearchIndex {
         base.extra_hardlinks = merged_extras;
         *base.exclude_cache.get_mut() = None;
         *base.dir_rank_cache.get_mut() = None;
+        *base.name_order_cache.get_mut() = None;
+        base.exclude_deltas.get_mut().mark_full_rebuild();
+        base.name_order_deltas.get_mut().mark_full_rebuild();
+        base.struct_revision = base.struct_revision.wrapping_add(1);
         base.delta_log.get_mut().mark_full_rebuild();
         base.shrink_to_fit();
         base
@@ -630,11 +712,11 @@ impl SearchIndex {
         };
 
         if parent_id != NO_PARENT {
-            self.link_child(entry_id, parent_id);
+            self.link_child_inner(entry_id, parent_id);
         }
 
         self.live_count += 1;
-        self.revision = self.revision.wrapping_add(1);
+        self.bump_struct_revision(Some(entry_id), Some(entry_id));
         self.delta_log.get_mut().record_ancestors(
             &self.parents,
             &self.flags,
@@ -706,10 +788,8 @@ impl SearchIndex {
         }
     }
 
-    /// Attaches `entry_id` to `parent_id`'s intrusive child list. Assumes `entry_id`
-    /// is not currently linked to another parent.
     #[inline]
-    pub fn link_child(&mut self, entry_id: u32, parent_id: u32) {
+    fn link_child_inner(&mut self, entry_id: u32, parent_id: u32) {
         let idx = entry_id as usize;
         if parent_id == NO_PARENT || (parent_id as usize) >= self.first_child.len() {
             self.parents[idx] = NO_PARENT;
@@ -720,6 +800,14 @@ impl SearchIndex {
         self.parents[idx] = parent_id;
         self.next_sibling[idx] = self.first_child[pidx];
         self.first_child[pidx] = entry_id;
+    }
+
+    /// Attaches `entry_id` to `parent_id`'s intrusive child list. Assumes `entry_id`
+    /// is not currently linked to another parent.
+    #[inline]
+    pub fn link_child(&mut self, entry_id: u32, parent_id: u32) {
+        self.link_child_inner(entry_id, parent_id);
+        self.bump_struct_revision(Some(entry_id), Some(entry_id));
     }
 
     /// Detaches `entry_id` from its current parent's intrusive child list.
@@ -874,7 +962,7 @@ impl SearchIndex {
             self.dead_name_bytes += self.name_lens[idx] as usize;
             self.free_list.push(entry_id);
             self.live_count = self.live_count.saturating_sub(1);
-            self.revision = self.revision.wrapping_add(1);
+            self.bump_struct_revision(Some(entry_id), None);
             self.delta_log.get_mut().record_ancestors(
                 &self.parents,
                 &self.flags,
@@ -945,6 +1033,7 @@ impl SearchIndex {
         self.dead_name_bytes += self.name_lens[root_idx] as usize;
         self.free_list.push(entry_id);
         self.live_count = self.live_count.saturating_sub(1);
+        self.exclude_deltas.get_mut().record(entry_id);
 
         let had_children = !stack.is_empty();
         while let Some(id) = stack.pop() {
@@ -973,6 +1062,7 @@ impl SearchIndex {
             self.parents[idx] = NO_PARENT;
             self.flags[idx] |= FLAG_DELETED;
             self.dead_name_bytes += self.name_lens[idx] as usize;
+            self.exclude_deltas.get_mut().record(id);
             let vol_id = self.volume_ids[idx];
             self.deferred_free.push((vol_id, id));
             self.live_count = self.live_count.saturating_sub(1);
@@ -989,7 +1079,7 @@ impl SearchIndex {
             -deleted_items,
             -(deleted_bytes as i128),
         );
-        self.revision = self.revision.wrapping_add(1);
+        self.bump_struct_revision(None, None);
     }
 
     /// Prunes stale deleted IDs from `frn_maps` and `extra_hardlinks`, moving deferred slots
@@ -1028,7 +1118,7 @@ impl SearchIndex {
                 (0, 0)
             };
             self.unlink_from_parent(entry_id);
-            self.link_child(entry_id, new_parent);
+            self.link_child_inner(entry_id, new_parent);
             if should_track {
                 let log = self.delta_log.get_mut();
                 log.record_ancestors(
@@ -1058,7 +1148,7 @@ impl SearchIndex {
         } else {
             hash_extension(new_name)
         };
-        self.revision = self.revision.wrapping_add(1);
+        self.bump_struct_revision(Some(entry_id), Some(entry_id));
     }
 
     /// Rebuilds the string arena when dead bytes accumulate beyond threshold.
@@ -1344,7 +1434,9 @@ impl SearchIndex {
             self.extra_hardlinks[vol].clear();
         }
         self.delta_log.get_mut().mark_full_rebuild();
-        self.revision = self.revision.wrapping_add(1);
+        self.exclude_deltas.get_mut().mark_full_rebuild();
+        self.name_order_deltas.get_mut().mark_full_rebuild();
+        self.bump_struct_revision(None, None);
     }
 
     /// Accurate estimate of heap memory currently occupied by the index in bytes (including vector/map capacity).

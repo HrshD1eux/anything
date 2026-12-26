@@ -9,13 +9,14 @@ use memchr::memmem;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use parking_lot::RwLock;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use anything_core::arena::{
     cmp_str_ci, contains_ci, ends_with_ci, eq_str_ci, starts_with_ci, to_lowercase_fast,
     write_lowercase_into,
 };
 use anything_core::{
-    CachedDirRanks, CachedExcludeMask, SearchIndex, FLAG_DELETED, FLAG_DIR, NO_PARENT,
+    CachedDirRanks, CachedExcludeMask, CachedNameOrder, SearchIndex, FLAG_DELETED, FLAG_DIR,
+    NO_PARENT,
 };
 
 use crate::parser::{
@@ -805,7 +806,7 @@ fn get_or_build_dir_ranks(index: &SearchIndex) -> Arc<CachedDirRanks> {
     {
         let guard = index.dir_rank_cache.lock();
         if let Some(c) = guard.as_ref() {
-            if c.revision == index.revision && c.len == index.len() {
+            if c.revision == index.struct_revision && c.len == index.len() {
                 return Arc::clone(c);
             }
         }
@@ -839,12 +840,239 @@ fn get_or_build_dir_ranks(index: &SearchIndex) -> Arc<CachedDirRanks> {
     }
 
     let built = Arc::new(CachedDirRanks {
-        revision: index.revision,
+        revision: index.struct_revision,
         len: total,
         ranks,
     });
     *index.dir_rank_cache.lock() = Some(Arc::clone(&built));
     built
+}
+
+#[inline]
+fn cmp_entry_by_name_order(index: &SearchIndex, a: u32, b: u32) -> std::cmp::Ordering {
+    index
+        .is_dir(b)
+        .cmp(&index.is_dir(a))
+        .then_with(|| cmp_str_ci(index.name(a), index.name(b)))
+}
+
+/// Builds (or incrementally patches) the cached `(is_dir desc, name asc)` index order.
+/// When only a small batch of entries were created/renamed via USN, updates ONLY `tail` and
+/// `stale` without re-sorting or cloning the multi-million `Arc<Vec<u32>>` base array.
+pub fn get_or_build_name_order(index: &SearchIndex) -> Arc<CachedNameOrder> {
+    let mut cache_guard = index.name_order_cache.lock();
+    let mut delta_guard = index.name_order_deltas.lock();
+
+    if let Some(c) = cache_guard.as_ref() {
+        if c.struct_revision == index.struct_revision {
+            delta_guard.reset_at(index.struct_revision);
+            return Arc::clone(c);
+        }
+        if !delta_guard.needs_full_rebuild
+            && delta_guard.base_revision == c.struct_revision
+            && (c.stale.len() + delta_guard.dirty_ids.len()) <= 8_192
+        {
+            let ids = Arc::clone(&c.ids);
+            let mut stale = c.stale.clone();
+            let mut tail = c.tail.clone();
+            let mut touched: Vec<u32> = delta_guard.dirty_ids.clone();
+            touched.sort_unstable();
+            touched.dedup();
+            for &id in &touched {
+                stale.insert(id);
+            }
+            if !tail.is_empty() {
+                tail.retain(|id| touched.binary_search(id).is_err());
+            }
+            for id in touched {
+                let idx = id as usize;
+                if idx < index.len()
+                    && (index.flags[idx] & FLAG_DELETED == 0)
+                    && index.parents[idx] != NO_PARENT
+                {
+                    tail.push(id);
+                }
+            }
+            if tail.len() > 1 {
+                tail.sort_unstable_by(|&a, &b| cmp_entry_by_name_order(index, a, b));
+            }
+            let updated = Arc::new(CachedNameOrder {
+                struct_revision: index.struct_revision,
+                ids,
+                stale,
+                tail,
+            });
+            *cache_guard = Some(Arc::clone(&updated));
+            delta_guard.reset_at(index.struct_revision);
+            return updated;
+        }
+    }
+
+    let total = index.len();
+    const CHUNK: usize = 65_536;
+    let chunks = (total + CHUNK - 1) / CHUNK;
+    let mut pairs: Vec<(u64, u32)> = (0..chunks)
+        .into_par_iter()
+        .flat_map(|ci| {
+            let s = ci * CHUNK;
+            let e = (s + CHUNK).min(total);
+            let mut out = Vec::with_capacity(e - s);
+            for id in s..e {
+                if (index.flags[id] & FLAG_DELETED == 0) && index.parents[id] != NO_PARENT {
+                    let uid = id as u32;
+                    out.push((pack_name_sort_key(index, uid), uid));
+                }
+            }
+            out
+        })
+        .collect();
+
+    pairs.par_sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| cmp_str_ci(index.name(a.1), index.name(b.1)))
+    });
+    let sorted_ids: Vec<u32> = pairs.into_iter().map(|(_, id)| id).collect();
+    let built = Arc::new(CachedNameOrder {
+        struct_revision: index.struct_revision,
+        ids: Arc::new(sorted_ids),
+        stale: FxHashSet::default(),
+        tail: Vec::new(),
+    });
+    *cache_guard = Some(Arc::clone(&built));
+    delta_guard.reset_at(index.struct_revision);
+    built
+}
+
+/// Pre-warms `CachedExcludeMask` and `CachedNameOrder` at daemon startup so the very first
+/// empty or default query answers in sub-millisecond time.
+pub fn warm_empty_caches(index: &SearchIndex, excludes: &[String]) {
+    let _ = get_or_build_exclude_mask(index, excludes);
+    let _ = get_or_build_name_order(index);
+}
+
+fn collect_topk_from_name_order(
+    index: &SearchIndex,
+    order: &CachedNameOrder,
+    mask: &CachedExcludeMask,
+    desc: bool,
+    max_cap: usize,
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<u32>> {
+    if max_cap == 0 {
+        return Some(Vec::new());
+    }
+    let want = max_cap.min(mask.visible_count);
+    let mut out = Vec::with_capacity(want);
+    let has_stale = !order.stale.is_empty();
+    let base = order.ids.as_slice();
+    let tail = order.tail.as_slice();
+
+    if tail.is_empty() {
+        if !desc {
+            for (step, &id) in base.iter().enumerate() {
+                if (step & 16_383) == 0 && cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+                {
+                    return None;
+                }
+                if !mask.is_hidden(id) && (!has_stale || !order.stale.contains(&id)) {
+                    out.push(id);
+                    if out.len() == max_cap {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (step, &id) in base.iter().rev().enumerate() {
+                if (step & 16_383) == 0 && cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+                {
+                    return None;
+                }
+                if !mask.is_hidden(id) && (!has_stale || !order.stale.contains(&id)) {
+                    out.push(id);
+                    if out.len() == max_cap {
+                        break;
+                    }
+                }
+            }
+        }
+        return Some(out);
+    }
+
+    // 2-way merge between the immutable sorted base array and the tiny sorted USN tail.
+    let mut bi = 0usize;
+    let mut ti = 0usize;
+    let blen = base.len();
+    let tlen = tail.len();
+    let mut steps = 0usize;
+
+    let next_base = |bi: &mut usize| -> Option<u32> {
+        while *bi < blen {
+            let id = if desc { base[blen - 1 - *bi] } else { base[*bi] };
+            *bi += 1;
+            if !mask.is_hidden(id) && (!has_stale || !order.stale.contains(&id)) {
+                return Some(id);
+            }
+        }
+        None
+    };
+    let next_tail = |ti: &mut usize| -> Option<u32> {
+        while *ti < tlen {
+            let id = if desc { tail[tlen - 1 - *ti] } else { tail[*ti] };
+            *ti += 1;
+            if !mask.is_hidden(id) {
+                return Some(id);
+            }
+        }
+        None
+    };
+
+    let mut cur_b = next_base(&mut bi);
+    let mut cur_t = next_tail(&mut ti);
+    while out.len() < max_cap {
+        steps += 1;
+        if (steps & 16_383) == 0 && cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            return None;
+        }
+        match (cur_b, cur_t) {
+            (Some(b_id), Some(t_id)) => {
+                let ord = cmp_entry_by_name_order(index, b_id, t_id);
+                let take_b = if desc {
+                    ord != std::cmp::Ordering::Less
+                } else {
+                    ord != std::cmp::Ordering::Greater
+                };
+                if take_b {
+                    out.push(b_id);
+                    cur_b = next_base(&mut bi);
+                } else {
+                    out.push(t_id);
+                    cur_t = next_tail(&mut ti);
+                }
+            }
+            (Some(b_id), None) => {
+                out.push(b_id);
+                while out.len() < max_cap {
+                    let Some(nxt) = next_base(&mut bi) else {
+                        break;
+                    };
+                    out.push(nxt);
+                }
+                break;
+            }
+            (None, Some(t_id)) => {
+                out.push(t_id);
+                while out.len() < max_cap {
+                    let Some(nxt) = next_tail(&mut ti) else {
+                        break;
+                    };
+                    out.push(nxt);
+                }
+                break;
+            }
+            (None, None) => break,
+        }
+    }
+    Some(out)
 }
 
 #[inline]
@@ -928,10 +1156,27 @@ fn collect_fast_topk_in_memory_impl(
 ) -> Option<(CachedQueryIds, Option<Vec<u32>>)> {
     let mask = get_or_build_exclude_mask(index, excludes);
     let is_match_all = matches!(expr, QueryExpr::Pred(FilterPred::MatchAll));
+    let desc = sort_dir == SortDir::Desc;
+
+    if is_match_all && sort_field == SortField::Name {
+        let order = get_or_build_name_order(index);
+        let matched_ids =
+            collect_topk_from_name_order(index, &order, &mask, desc, max_cap, cancel)?;
+        return Some((
+            CachedQueryIds {
+                total_indexed: index.live_count,
+                total_hits: mask.visible_count,
+                matched_ids,
+                highlight_terms,
+                elapsed_us: t0.elapsed().as_micros() as u64,
+            },
+            None,
+        ));
+    }
+
     let total = index.len();
     const CHUNK_SIZE: usize = 65_536;
     let chunk_count = (total + CHUNK_SIZE - 1) / CHUNK_SIZE;
-    let desc = sort_dir == SortDir::Desc;
 
     let dir_ranks = if sort_field == SortField::Path {
         Some(get_or_build_dir_ranks(index))
@@ -1279,15 +1524,168 @@ impl CompiledNameExclude {
     }
 }
 
-fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<CachedExcludeMask> {
-    {
-        let guard = index.exclude_cache.lock();
-        if let Some(c) = guard.as_ref() {
-            if c.revision == index.revision
-                && c.len == index.len()
-                && c.excludes.as_slice() == excludes
+#[inline]
+fn set_mask_bit(bits: &mut [u64], visible_count: &mut usize, id: u32, hide: bool) {
+    let idx = id as usize;
+    let word = idx >> 6;
+    let mask = 1u64 << (idx & 63);
+    let was = (bits[word] & mask) != 0;
+    if was != hide {
+        if hide {
+            bits[word] |= mask;
+            *visible_count = visible_count.saturating_sub(1);
+        } else {
+            bits[word] &= !mask;
+            *visible_count += 1;
+        }
+    }
+}
+
+#[inline]
+fn should_hide_with_ancestors(
+    index: &SearchIndex,
+    id: u32,
+    name_excludes: &[CompiledNameExclude],
+    scratch: &mut String,
+) -> bool {
+    let idx = id as usize;
+    let total = index.len();
+    if idx >= total || index.parents[idx] == NO_PARENT || (index.flags[idx] & FLAG_DELETED != 0) {
+        return true;
+    }
+    if !name_excludes.is_empty() {
+        let own_name = index.name(id);
+        if name_excludes
+            .iter()
+            .any(|pat| pat.matches_raw(own_name, scratch))
+        {
+            return true;
+        }
+    }
+    let mut cur = index.parents[idx];
+    let mut depth = 0u32;
+    while cur != NO_PARENT && depth < 256 {
+        let cidx = cur as usize;
+        if cidx >= total || (index.flags[cidx] & FLAG_DELETED != 0) {
+            return true;
+        }
+        // Volume root `.` (`parents == NO_PARENT`) is not an excluded folder name.
+        if index.parents[cidx] == NO_PARENT {
+            return false;
+        }
+        if !name_excludes.is_empty() && (index.flags[cidx] & FLAG_DIR != 0) {
+            let cname = index.name(cur);
+            if name_excludes
+                .iter()
+                .any(|pat| pat.matches_raw(cname, scratch))
             {
+                return true;
+            }
+        }
+        cur = index.parents[cidx];
+        depth += 1;
+    }
+    false
+}
+
+fn update_subtree_mask(
+    index: &SearchIndex,
+    bits: &mut [u64],
+    visible_count: &mut usize,
+    dir_id: u32,
+    dir_hidden: bool,
+    name_excludes: &[CompiledNameExclude],
+    scratch: &mut String,
+) {
+    let total = index.len();
+    let mut stack: Vec<(u32, bool)> = Vec::with_capacity(64);
+    stack.push((dir_id, dir_hidden));
+    while let Some((cur_dir, cur_hidden)) = stack.pop() {
+        let mut child = index.first_child[cur_dir as usize];
+        while child != NO_PARENT {
+            let cidx = child as usize;
+            if cidx >= total {
+                break;
+            }
+            let cflags = index.flags[cidx];
+            let child_hidden = cur_hidden
+                || (cflags & FLAG_DELETED != 0)
+                || (!name_excludes.is_empty() && {
+                    let cname = index.name(child);
+                    name_excludes
+                        .iter()
+                        .any(|pat| pat.matches_raw(cname, scratch))
+                });
+            set_mask_bit(bits, visible_count, child, child_hidden);
+            if (cflags & FLAG_DIR != 0) && index.first_child[cidx] != NO_PARENT {
+                stack.push((child, child_hidden));
+            }
+            child = index.next_sibling[cidx];
+        }
+    }
+}
+
+fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<CachedExcludeMask> {
+    let mut cache_guard = index.exclude_cache.lock();
+    let mut delta_guard = index.exclude_deltas.lock();
+
+    if let Some(c) = cache_guard.as_ref() {
+        if c.excludes.as_slice() == excludes {
+            if c.revision == index.struct_revision && c.len == index.len() {
+                delta_guard.reset_at(index.struct_revision);
                 return Arc::clone(c);
+            }
+            if !delta_guard.needs_full_rebuild && delta_guard.base_revision == c.revision {
+                let name_excludes: Vec<CompiledNameExclude> = collect_name_excludes(excludes)
+                    .into_iter()
+                    .map(|p| CompiledNameExclude::from_pattern(&p))
+                    .collect();
+                let new_len = index.len();
+                let new_words = (new_len + 63) / 64;
+                let mut bits = c.hidden_bits.clone();
+                bits.resize(new_words, 0);
+                // Mark newly appended slots as hidden initially so `visible_count` stays exact
+                // as `dirty_ids` flips each new live visible entry to `false`.
+                for id in c.len..new_len {
+                    bits[id >> 6] |= 1u64 << (id & 63);
+                }
+                let mut visible_count = c.visible_count;
+                let mut lower_buf = String::with_capacity(64);
+                let mut dirty = delta_guard.dirty_ids.clone();
+                dirty.sort_unstable();
+                dirty.dedup();
+                for id in dirty {
+                    let idx = id as usize;
+                    if idx >= new_len {
+                        continue;
+                    }
+                    let hide = should_hide_with_ancestors(index, id, &name_excludes, &mut lower_buf);
+                    set_mask_bit(&mut bits, &mut visible_count, id, hide);
+                    if (index.flags[idx] & FLAG_DIR != 0)
+                        && (index.flags[idx] & FLAG_DELETED == 0)
+                        && index.first_child[idx] != NO_PARENT
+                    {
+                        update_subtree_mask(
+                            index,
+                            &mut bits,
+                            &mut visible_count,
+                            id,
+                            hide,
+                            &name_excludes,
+                            &mut lower_buf,
+                        );
+                    }
+                }
+                let updated = Arc::new(CachedExcludeMask {
+                    revision: index.struct_revision,
+                    len: new_len,
+                    excludes: c.excludes.clone(),
+                    hidden_bits: bits,
+                    visible_count,
+                });
+                *cache_guard = Some(Arc::clone(&updated));
+                delta_guard.reset_at(index.struct_revision);
+                return updated;
             }
         }
     }
@@ -1303,8 +1701,8 @@ fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<Ca
     let chunk_count = (total + CHUNK_ENTRIES - 1) / CHUNK_ENTRIES;
 
     // Pass 1 (parallel): mark self-deleted slots and self name_exclude matches using zero-alloc
-    // ASCII checks, and gather directories that have children for downward subtree propagation.
-    let self_chunks: Vec<(Vec<u64>, Vec<u32>)> = (0..chunk_count)
+    // ASCII checks, and gather directories that have children plus NO_PARENT roots.
+    let self_chunks: Vec<(Vec<u64>, Vec<u32>, Vec<u32>)> = (0..chunk_count)
         .into_par_iter()
         .map(|chunk_idx| {
             let start = chunk_idx * CHUNK_ENTRIES;
@@ -1312,10 +1710,14 @@ fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<Ca
             let word_cnt = (end - start + 63) / 64;
             let mut words = vec![0u64; word_cnt];
             let mut bad_roots = Vec::new();
+            let mut no_parents = Vec::new();
             let mut lower_buf = String::with_capacity(64);
             for id in start..end {
                 let flags = index.flags[id];
                 let is_del = flags & FLAG_DELETED != 0;
+                if index.parents[id] == NO_PARENT {
+                    no_parents.push(id as u32);
+                }
                 let mut hit = is_del;
                 if !hit && !name_excludes.is_empty() {
                     let name = index.name(id as u32);
@@ -1331,19 +1733,20 @@ fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<Ca
                     }
                 }
             }
-            (words, bad_roots)
+            (words, bad_roots, no_parents)
         })
         .collect();
 
     let mut hidden_bits = Vec::with_capacity(total_words);
     let mut bad_roots = Vec::new();
-    for (w, br) in self_chunks {
+    let mut no_parents = Vec::new();
+    for (w, br, np) in self_chunks {
         hidden_bits.extend(w);
         bad_roots.extend(br);
+        no_parents.extend(np);
     }
 
-    // Pass 2 (downward subtree propagation): only walk descendants of excluded/deleted dirs
-    // instead of scanning all entries and allocating a full `state` vector.
+    // Pass 2 (downward subtree propagation): only walk descendants of excluded/deleted dirs.
     if !bad_roots.is_empty() {
         let mut stack: Vec<u32> = Vec::with_capacity(1024);
         for root in bad_roots {
@@ -1384,13 +1787,23 @@ fn get_or_build_exclude_mask(index: &SearchIndex, excludes: &[String]) -> Arc<Ca
         }
     }
 
+    // Mark NO_PARENT placeholders/roots AFTER Pass 2 so roots don't hide their live children.
+    for id in no_parents {
+        let idx = id as usize;
+        hidden_bits[idx >> 6] |= 1u64 << (idx & 63);
+    }
+    let hidden_total: usize = hidden_bits.iter().map(|w| w.count_ones() as usize).sum();
+    let visible_count = total.saturating_sub(hidden_total);
+
     let built = Arc::new(CachedExcludeMask {
-        revision: index.revision,
+        revision: index.struct_revision,
         len: total,
         excludes: excludes.to_vec(),
         hidden_bits,
+        visible_count,
     });
-    *index.exclude_cache.lock() = Some(Arc::clone(&built));
+    *cache_guard = Some(Arc::clone(&built));
+    delta_guard.reset_at(index.struct_revision);
     built
 }
 
@@ -2088,7 +2501,7 @@ fn sort_matches_capped(
                 let guard = index.dir_rank_cache.lock();
                 guard
                     .as_ref()
-                    .filter(|c| c.revision == index.revision && c.len == index.len())
+                    .filter(|c| c.revision == index.struct_revision && c.len == index.len())
                     .cloned()
             };
             if let Some(ranks) = cached_ranks {
@@ -2759,5 +3172,84 @@ mod tests {
         );
         assert_eq!(path_out.total_hits, 1);
         assert_eq!(path_out.rows[0].name, "main.rs");
+    }
+
+    #[test]
+    fn incremental_exclude_mask_and_name_order_stay_exact() {
+        let mut idx = build_sample_index();
+        let root_id = 0u32;
+        let excludes = vec![".git".into(), "node_modules".into(), "*.tmp".into()];
+
+        // Build caches upfront
+        warm_empty_caches(&idx, &excludes);
+
+        // 1. Add visible dir + files, an excluded file, and a folder under node_modules
+        let nm = idx.insert_entry(0, Some(900), root_id, "node_modules", 0, 1000, FLAG_DIR);
+        let nm_child = idx.insert_entry(0, Some(901), nm, "hidden.js", 42, 1000, 0);
+        let docs = idx.insert_entry(0, Some(902), root_id, "docs", 0, 1000, FLAG_DIR);
+        let doc_a = idx.insert_entry(0, Some(903), docs, "aaa_guide.md", 100, 1000, 0);
+        let tmp_f = idx.insert_entry(0, Some(904), docs, "scratch.tmp", 10, 1000, 0);
+        let top_new = idx.insert_entry(0, Some(905), root_id, "000_first.txt", 10, 1000, 0);
+
+        // 2. Rename docs into node_modules (should hide docs + aaa_guide.md), then delete tmp_f
+        idx.rename_entry(docs, nm, "docs");
+        idx.mark_deleted(tmp_f);
+
+        let opts_asc = QueryOptions {
+            sort_field: SortField::Name,
+            sort_dir: SortDir::Asc,
+            excludes: excludes.clone(),
+            limit: 100,
+            ..Default::default()
+        };
+        let hidden_out = execute_query(&idx, "", &opts_asc, None);
+        assert!(!hidden_out.rows.iter().any(|r| r.entry_id == nm_child || r.entry_id == doc_a));
+        assert!(hidden_out.rows.iter().any(|r| r.entry_id == top_new));
+
+        // 3. Move docs back out to root (should reveal docs + aaa_guide.md in both visible_count & results)
+        idx.rename_entry(docs, root_id, "docs");
+        // Also delete + reuse a slot cleanly
+        idx.mark_deleted(top_new);
+        let reused = idx.insert_entry(0, Some(906), root_id, "000_reused.rs", 25, 2000, 0);
+
+        for dir in [SortDir::Asc, SortDir::Desc] {
+            let inc_out = execute_query(
+                &idx,
+                "",
+                &QueryOptions {
+                    sort_field: SortField::Name,
+                    sort_dir: dir,
+                    excludes: excludes.clone(),
+                    limit: 100,
+                    ..Default::default()
+                },
+                None,
+            );
+            // Force a fresh brute-force rebuild on a clean delta state and confirm 100% parity
+            *idx.exclude_cache.lock() = None;
+            *idx.name_order_cache.lock() = None;
+            idx.exclude_deltas.get_mut().mark_full_rebuild();
+            idx.name_order_deltas.get_mut().mark_full_rebuild();
+
+            let fresh_out = execute_query(
+                &idx,
+                "",
+                &QueryOptions {
+                    sort_field: SortField::Name,
+                    sort_dir: dir,
+                    excludes: excludes.clone(),
+                    limit: 100,
+                    ..Default::default()
+                },
+                None,
+            );
+
+            assert_eq!(inc_out.total_hits, fresh_out.total_hits);
+            let inc_ids: Vec<u32> = inc_out.rows.iter().map(|r| r.entry_id).collect();
+            let fresh_ids: Vec<u32> = fresh_out.rows.iter().map(|r| r.entry_id).collect();
+            assert_eq!(inc_ids, fresh_ids, "mismatch for dir={dir:?}");
+            assert!(inc_ids.contains(&doc_a));
+            assert!(inc_ids.contains(&reused));
+        }
     }
 }

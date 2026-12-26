@@ -27,8 +27,8 @@ use anything_fs::{
 use anything_query::{
     collect_duplicate_size_candidates, compute_all_folder_totals,
     execute_query_ids_narrowed_with_superset, execute_query_ids_with_lock_and_narrow,
-    finalize_duplicates, materialize_rows, query_disk_usage, CachedFolderTotals, CachedQueryIds,
-    DupeMode, ScopedContentIndex, SortDir, SortField,
+    finalize_duplicates, materialize_rows, query_disk_usage, warm_empty_caches,
+    CachedFolderTotals, CachedQueryIds, DupeMode, ScopedContentIndex, SortDir, SortField,
 };
 use tracing::{error, info, warn};
 #[cfg(windows)]
@@ -642,6 +642,9 @@ fn run_daemon(
             Arc::clone(&stop),
         ));
     }
+
+    // Pre-warm the sorted name index + exclude mask so the first empty query returns in <1 ms.
+    warm_empty_caches(&index.read(), &[]);
 
     info!("Anything daemon ready");
     let mut last_saved_rev = index.read().revision;

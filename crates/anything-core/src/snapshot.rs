@@ -7,7 +7,9 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
 use crate::arena::StringArena;
-use crate::index::{FolderDeltaBatch, FolderDeltaLog, FrnTable, SearchIndex, VolumeInfo};
+use crate::index::{
+    CacheDeltaLog, FolderDeltaBatch, FolderDeltaLog, FrnTable, SearchIndex, VolumeInfo,
+};
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX08";
 const SNAPSHOT_END_MAGIC: &[u8; 8] = b"ANYEND08";
@@ -367,13 +369,25 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
         live_count,
         dead_name_bytes,
         revision: 1,
+        struct_revision: 1,
         delta_log: Mutex::new(FolderDeltaLog {
             needs_full_rebuild: true,
             base_revision: 0,
             batch: FolderDeltaBatch::default(),
         }),
+        exclude_deltas: Mutex::new(CacheDeltaLog {
+            needs_full_rebuild: true,
+            base_revision: 0,
+            dirty_ids: Vec::new(),
+        }),
+        name_order_deltas: Mutex::new(CacheDeltaLog {
+            needs_full_rebuild: true,
+            base_revision: 0,
+            dirty_ids: Vec::new(),
+        }),
         exclude_cache: Mutex::new(None),
         dir_rank_cache: Mutex::new(None),
+        name_order_cache: Mutex::new(None),
     };
     idx.shrink_to_fit();
     Ok(idx)
