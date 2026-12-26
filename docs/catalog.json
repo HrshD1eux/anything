@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "id": "com.hrshd1eux.anything",
   "name": "Anything",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "license": "GPL-3.0-only",
   "homepage": "https://hrshd1eux.github.io/anything/",
   "repository": "https://github.com/HrshD1eux/anything",
@@ -21,27 +21,27 @@
   "binaries": ["anything", "anything-service", "anything-cli"],
   "install_actions": {
     "windows_x64": {
-      "setup_exe": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-win64-setup.exe",
-      "portable_zip": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-win64-portable.zip",
+      "setup_exe": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-win64-setup.exe",
+      "portable_zip": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-win64-portable.zip",
       "scoop": "scoop bucket add anything https://github.com/HrshD1eux/anything && scoop install anything"
     },
     "macos_arm64": {
-      "dmg": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-macos-arm64.dmg",
-      "pkg": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-macos-arm64.pkg",
-      "portable_tar_gz": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-macos-arm64-portable.tar.gz",
-      "portable_zip": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-macos-arm64-portable.zip",
+      "dmg": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-macos-arm64.dmg",
+      "pkg": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-macos-arm64.pkg",
+      "portable_tar_gz": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-macos-arm64-portable.tar.gz",
+      "portable_zip": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-macos-arm64-portable.zip",
       "homebrew_cask": "brew tap hrshd1eux/anything https://github.com/HrshD1eux/anything && brew install --cask anything"
     },
     "linux_x86_64": {
-      "deb": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/anything_0.8.2_amd64.deb",
-      "portable_tar_gz": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/anything-0.8.2-linux-x86_64.tar.gz"
+      "deb": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/anything_0.8.3_amd64.deb",
+      "portable_tar_gz": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/anything-0.8.3-linux-x86_64.tar.gz"
     },
     "cargo_git": "cargo install --git https://github.com/HrshD1eux/anything anything-ui anything-service anything-cli"
   },
   "verification": {
-    "sha256sums_url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/SHA256SUMS.txt",
-    "signature_url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/SHA256SUMS.txt.sig",
-    "public_key_url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.2/signing-pub.pem",
+    "sha256sums_url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/SHA256SUMS.txt",
+    "signature_url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/SHA256SUMS.txt.sig",
+    "public_key_url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.3/signing-pub.pem",
     "verify_commands": [
       "sha256sum -c SHA256SUMS.txt",
       "openssl dgst -sha256 -verify signing-pub.pem -signature SHA256SUMS.txt.sig SHA256SUMS.txt"

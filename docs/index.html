@@ -67,8 +67,8 @@
         "applicationCategory": "UtilitiesApplication",
         "applicationSubCategory": "Desktop File Search and Disk Analyzer",
         "operatingSystem": "Windows 10, Windows 11, macOS (Apple Silicon), Linux (x86_64)",
-        "softwareVersion": "0.8.2",
-        "dateModified": "2026-12-25",
+        "softwareVersion": "0.8.3",
+        "dateModified": "2026-12-26",
         "license": "https://www.gnu.org/licenses/gpl-3.0.html",
         "isAccessibleForFree": true,
         "author": { "@id": "https://hrshd1eux.github.io/anything/#author" },
@@ -388,18 +388,18 @@
       <div class="container">
         <h2>Direct Downloads &amp; Free CLI Installers</h2>
         <p class="section-desc">
-          Select your operating system to download the setup package or portable bundle directly (<span class="js-rel-tag mono">v0.8.2</span>), or install from the terminal.
+          Select your operating system to download the setup package or portable bundle directly (<span class="js-rel-tag mono">v0.8.3</span>), or install from the terminal.
         </p>
 
         <div class="dl-panel" data-dl-root="inline"></div>
 
         <noscript>
           <div class="note-box">
-            <strong>Direct v0.8.2 Downloads (JavaScript disabled):</strong>
+            <strong>Direct v0.8.3 Downloads (JavaScript disabled):</strong>
             <ul>
-              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-win64-setup.exe">Windows x64 Installer (.exe)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-win64-portable.zip">Windows Portable (.zip)</a></li>
-              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-macos-arm64.dmg">macOS Apple Silicon (.dmg)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.2/Anything-0.8.2-macos-arm64.pkg">macOS Installer (.pkg)</a></li>
-              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.2/anything_0.8.2_amd64.deb">Linux Debian/Ubuntu (.deb)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.2/anything-0.8.2-linux-x86_64.tar.gz">Linux Portable (.tar.gz)</a></li>
+              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-win64-setup.exe">Windows x64 Installer (.exe)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-win64-portable.zip">Windows Portable (.zip)</a></li>
+              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-macos-arm64.dmg">macOS Apple Silicon (.dmg)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.3/Anything-0.8.3-macos-arm64.pkg">macOS Installer (.pkg)</a></li>
+              <li><a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.3/anything_0.8.3_amd64.deb">Linux Debian/Ubuntu (.deb)</a> · <a href="https://github.com/HrshD1eux/anything/releases/download/v0.8.3/anything-0.8.3-linux-x86_64.tar.gz">Linux Portable (.tar.gz)</a></li>
               <li><a href="catalog.json">Machine-Readable Release Catalog (JSON)</a> · <a href="llms.txt">LLMs Context (llms.txt)</a></li>
             </ul>
           </div>
@@ -510,7 +510,7 @@ cargo test --workspace</code></pre>
   <div id="dl-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="dl-modal-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="dl-modal-title">Download Anything (<span class="js-rel-tag mono">v0.8.2</span>)</h3>
+        <h3 id="dl-modal-title">Download Anything (<span class="js-rel-tag mono">v0.8.3</span>)</h3>
         <button type="button" class="modal-close" id="dl-modal-close">Close</button>
       </div>
       <p style="margin: 0 0 14px; font-size: 14px; color: var(--text-secondary);">
@@ -560,7 +560,7 @@ cargo test --workspace</code></pre>
       return 'windows';
     }
 
-    let currentTag = 'v0.8.2';
+    let currentTag = 'v0.8.3';
     let currentOS = detectOS();
 
     function buildDefaultCatalog(tag) {
