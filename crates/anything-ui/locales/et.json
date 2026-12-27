@@ -1,3 +1,17 @@
 {
-    "_meta.language_name": "eesti keel"
+    "_meta.language_name": "eesti keel",
+    "_meta.native_name": "eesti keel",
+    "nav.search": "Otsi",
+    "nav.disk_usage": "Andmeruumi kasutus",
+    "nav.duplicates": "Topeltobjektid",
+    "header.search_hint": "Otsi faile (ext:rs, size:>10mb, content:\"Ülesanne\", fuzzy:...)",
+    "header.clear": "Tühjenda",
+    "header.filter": "Filtreeri",
+    "header.tools": "Tarvikud",
+    "filter.all": "Kõik",
+    "filter.folders": "Kaustad",
+    "filter.files": "Failid",
+    "filter.documents": "Dokumendid",
+    "filter.images": "Pildid",
+    "filter.audio": "Helifailid"
 }
