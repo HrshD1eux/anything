@@ -33,5 +33,7 @@
     "mode.regex": "Regulaaravaldis",
     "mode.details": "Üksikasjad",
     "mode.details_tooltip": "Lülita eelvaate paan sisse/välja (Alt+P)",
-    "mode.bookmarks": "Järjehoidjad"
+    "mode.bookmarks": "Järjehoidjad",
+    "mode.theme": "Kujundus: {name}",
+    "menu.open": "Ava"
 }
