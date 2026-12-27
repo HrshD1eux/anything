@@ -24,5 +24,14 @@
     "tab.default_name": "{num}. vahekaart",
     "table.col.name": "Nimi",
     "table.col.ext": "Laiend",
-    "table.col.path": "Asukoht"
+    "table.col.path": "Asukoht",
+    "header.more_types": "Veel failitüüpe",
+    "header.options": "Valikud",
+    "header.help": "Abiteave",
+    "header.help_tooltip": "Kiirklahvid ja päringu süntaks (F1)",
+    "header.index": "Indeks",
+    "mode.regex": "Regulaaravaldis",
+    "mode.details": "Üksikasjad",
+    "mode.details_tooltip": "Lülita eelvaate paan sisse/välja (Alt+P)",
+    "mode.bookmarks": "Järjehoidjad"
 }
