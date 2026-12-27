@@ -21,5 +21,8 @@
     "tab.add_tooltip": "Ava uue otsingu vahekaart (Ctrl+T)",
     "tab.new_tooltip": "Uus vahekaart (Ctrl+T)",
     "tab.close_tooltip": "Sulge vahekaart (Ctrl+W)",
-    "tab.default_name": "{num}. vahekaart"
+    "tab.default_name": "{num}. vahekaart",
+    "table.col.name": "Nimi",
+    "table.col.ext": "Laiend",
+    "table.col.path": "Asukoht"
 }
