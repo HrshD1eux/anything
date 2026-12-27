@@ -35,5 +35,8 @@
     "mode.details_tooltip": "Lülita eelvaate paan sisse/välja (Alt+P)",
     "mode.bookmarks": "Järjehoidjad",
     "mode.theme": "Kujundus: {name}",
-    "menu.open": "Ava"
+    "menu.open": "Ava",
+    "menu.open_path": "Ava asukoht",
+    "table.loading": "Laadin…",
+    "menu.reveal": "Näita failihalduris"
 }
