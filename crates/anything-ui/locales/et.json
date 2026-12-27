@@ -13,5 +13,8 @@
     "filter.files": "Failid",
     "filter.documents": "Dokumendid",
     "filter.images": "Pildid",
-    "filter.audio": "Helifailid"
+    "filter.audio": "Helifailid",
+    "filter.video": "Videod",
+    "filter.archives": "Arhiivifailid",
+    "filter.code": "Lähtekood"
 }
