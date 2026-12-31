@@ -112,58 +112,68 @@ impl ThemePalette {
 pub const ICON_FOLDER_FILL: Color32 = Color32::from_rgb(248, 197, 71);
 pub const ICON_FOLDER_STROKE: Color32 = Color32::from_rgb(202, 138, 4);
 
+fn register_font(
+    fonts: &mut FontDefinitions,
+    name: &str,
+    path: &str,
+    proportional: bool,
+    make_primary: bool,
+    monospace: bool,
+) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    fonts
+        .font_data
+        .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+    if proportional {
+        let list = fonts.families.entry(FontFamily::Proportional).or_default();
+        if make_primary {
+            list.insert(0, name.into());
+        } else {
+            list.push(name.into());
+        }
+    }
+    if monospace {
+        let list = fonts.families.entry(FontFamily::Monospace).or_default();
+        if make_primary && !proportional {
+            list.insert(0, name.into());
+        } else {
+            list.push(name.into());
+        }
+    }
+    true
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn register_first(
+    fonts: &mut FontDefinitions,
+    name: &str,
+    paths: &[&str],
+    proportional: bool,
+    make_primary: bool,
+    monospace: bool,
+) {
+    for path in paths {
+        if register_font(fonts, name, path, proportional, make_primary, monospace) {
+            break;
+        }
+    }
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let mut register_font = |name: &str, path: &str, proportional: bool, make_primary: bool, monospace: bool| -> bool {
-        let Ok(bytes) = std::fs::read(path) else {
-            return false;
-        };
-        fonts
-            .font_data
-            .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
-        if proportional {
-            let list = fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default();
-            if make_primary {
-                list.insert(0, name.into());
-            } else {
-                list.push(name.into());
-            }
-        }
-        if monospace {
-            let list = fonts
-                .families
-                .entry(FontFamily::Monospace)
-                .or_default();
-            if make_primary && !proportional {
-                list.insert(0, name.into());
-            } else {
-                list.push(name.into());
-            }
-        }
-        true
-    };
-    let mut register_first = |name: &str, paths: &[&str], proportional: bool, make_primary: bool, monospace: bool| {
-        for path in paths {
-            if register_font(name, path, proportional, make_primary, monospace) {
-                break;
-            }
-        }
-    };
-    let _ = &mut register_first;
 
     #[cfg(windows)]
     {
-        register_font("segoe", r"C:\Windows\Fonts\segoeui.ttf", true, true, false);
-        register_font("arabic_tahoma", r"C:\Windows\Fonts\tahoma.ttf", true, false, true);
-        register_font("arabic_arial", r"C:\Windows\Fonts\arial.ttf", true, false, true);
-        register_font("cjk_zh", r"C:\Windows\Fonts\msyh.ttc", true, false, true);
-        register_font("cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", true, false, false);
-        register_font("cjk_ko", r"C:\Windows\Fonts\malgun.ttf", true, false, false);
-        register_font("indic", r"C:\Windows\Fonts\Nirmala.ttf", true, false, false);
-        register_font("consolas", r"C:\Windows\Fonts\consola.ttf", false, true, true);
+        register_font(&mut fonts, "segoe", r"C:\Windows\Fonts\segoeui.ttf", true, true, false);
+        register_font(&mut fonts, "arabic_tahoma", r"C:\Windows\Fonts\tahoma.ttf", true, false, true);
+        register_font(&mut fonts, "arabic_arial", r"C:\Windows\Fonts\arial.ttf", true, false, true);
+        register_font(&mut fonts, "cjk_zh", r"C:\Windows\Fonts\msyh.ttc", true, false, true);
+        register_font(&mut fonts, "cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", true, false, false);
+        register_font(&mut fonts, "cjk_ko", r"C:\Windows\Fonts\malgun.ttf", true, false, false);
+        register_font(&mut fonts, "indic", r"C:\Windows\Fonts\Nirmala.ttf", true, false, false);
+        register_font(&mut fonts, "consolas", r"C:\Windows\Fonts\consola.ttf", false, true, true);
         // Ensure `consolas` remains at index 0 of Monospace while Arabic/Persian/CJK act as fallbacks.
         if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
             if let Some(pos) = mono.iter().position(|n| n == "consolas") {
@@ -174,8 +184,9 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     #[cfg(target_os = "macos")]
     {
-        register_font("sf_sys", "/System/Library/Fonts/SFNS.ttf", true, true, false);
+        register_font(&mut fonts, "sf_sys", "/System/Library/Fonts/SFNS.ttf", true, true, false);
         register_first(
+            &mut fonts,
             "arabic_tahoma",
             &[
                 "/System/Library/Fonts/Supplemental/Tahoma.ttf",
@@ -186,12 +197,13 @@ pub fn install_fonts(ctx: &egui::Context) {
             false,
             true,
         );
-        register_font("arabic_geeza", "/System/Library/Fonts/GeezaPro.ttc", true, false, true);
-        register_font("cjk_zh", "/System/Library/Fonts/PingFang.ttc", true, false, true);
+        register_font(&mut fonts, "arabic_geeza", "/System/Library/Fonts/GeezaPro.ttc", true, false, true);
+        register_font(&mut fonts, "cjk_zh", "/System/Library/Fonts/PingFang.ttc", true, false, true);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         register_first(
+            &mut fonts,
             "noto_sans",
             &[
                 "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -202,6 +214,7 @@ pub fn install_fonts(ctx: &egui::Context) {
             false,
         );
         register_first(
+            &mut fonts,
             "vazirmatn",
             &[
                 "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Regular.ttf",
@@ -212,6 +225,7 @@ pub fn install_fonts(ctx: &egui::Context) {
             true,
         );
         register_first(
+            &mut fonts,
             "noto_arabic",
             &[
                 "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
@@ -227,6 +241,7 @@ pub fn install_fonts(ctx: &egui::Context) {
             true,
         );
         register_first(
+            &mut fonts,
             "noto_cjk",
             &[
                 "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
