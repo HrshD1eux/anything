@@ -177,7 +177,13 @@ impl SearchApp {
                         let mut rem_idx = None;
                         for (i, path_s) in self.include_paths.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(path_s).monospace().size(12.0));
+                                ui.label(
+                                    egui::RichText::new(
+                                        crate::bidi_shaper::format_bidi_path(path_s).as_ref(),
+                                    )
+                                    .monospace()
+                                    .size(12.0),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {

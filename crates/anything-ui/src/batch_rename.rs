@@ -136,15 +136,19 @@ impl SearchApp {
                         for ((_, old_name), new_name) in batch.items.iter().zip(preview_names.iter())
                         {
                             ui.label(
-                                egui::RichText::new(old_name)
-                                    .size(11.5)
-                                    .color(p.text_secondary),
+                                egui::RichText::new(
+                                    crate::bidi_shaper::format_bidi_path(old_name).as_ref(),
+                                )
+                                .size(11.5)
+                                .color(p.text_secondary),
                             );
                             let changed = old_name != new_name;
                             ui.label(
-                                egui::RichText::new(new_name)
-                                    .size(11.5)
-                                    .color(if changed { p.accent_blue } else { p.text_muted }),
+                                egui::RichText::new(
+                                    crate::bidi_shaper::format_bidi_path(new_name).as_ref(),
+                                )
+                                .size(11.5)
+                                .color(if changed { p.accent_blue } else { p.text_muted }),
                             );
                             ui.end_row();
                         }

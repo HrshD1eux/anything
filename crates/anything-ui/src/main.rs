@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod batch_rename;
+mod bidi_shaper;
 mod config;
 mod disk_usage;
 mod dupes;
@@ -36,6 +37,10 @@ use anything_query::{
 };
 
 use crate::batch_rename::{BatchRenameState, RenameCaseMode};
+use crate::bidi_shaper::{
+    format_bidi_auto, format_bidi_highlighted, format_bidi_path, needs_bidi_shaping,
+    BaseDirection,
+};
 use crate::config::{
     default_custom_filters, default_excludes, AppConfig, Bookmark, CustomFilter, ThemeKind,
 };
@@ -1724,12 +1729,31 @@ impl SearchApp {
                         },
                     );
                     let clear = self.tr("header.clear", "Clear").to_owned();
+                    let bidi_query_preview = if !self.query.is_empty()
+                        && needs_bidi_shaping(&self.query)
+                    {
+                        Some(format_bidi_auto(&self.query).into_owned())
+                    } else {
+                        None
+                    };
                     let reserve = if self.query.is_empty() {
                         0.0
                     } else {
                         let font = egui::FontId::proportional(11.5);
-                        ui.fonts(|fonts| fonts.layout_no_wrap(clear.clone(), font, p.text_muted).size().x)
-                            + ui.spacing().item_spacing.x
+                        let clr_w = ui.fonts(|fonts| {
+                            fonts.layout_no_wrap(clear.clone(), font.clone(), p.text_muted).size().x
+                        });
+                        let preview_w = bidi_query_preview
+                            .as_deref()
+                            .map(|prev| {
+                                ui.fonts(|fonts| {
+                                    fonts.layout_no_wrap(prev.to_string(), font, p.text_secondary).size().x
+                                })
+                                .min(190.0)
+                                    + 18.0
+                            })
+                            .unwrap_or(0.0);
+                        clr_w + preview_w + ui.spacing().item_spacing.x
                     };
                     let edit_w = (ui.available_width() - reserve).max(60.0);
                     let search_hint = self
@@ -1759,6 +1783,17 @@ impl SearchApp {
                         self.dispatch_fetch(0);
                     }
 
+                    if let Some(prev) = bidi_query_preview {
+                        ui.add_sized(
+                            [190.0_f32.min(ui.available_width().max(40.0)), 20.0],
+                            egui::Label::new(
+                                egui::RichText::new(prev)
+                                    .size(12.0)
+                                    .color(p.text_secondary),
+                            )
+                            .truncate(),
+                        );
+                    }
                     if !self.query.is_empty() {
                         let clr = ui.add(
                             egui::Button::new(
@@ -2199,11 +2234,12 @@ impl SearchApp {
                         self.tr_fmt("tab.default_name", "Tab {num}", &[("num", &(i + 1).to_string())])
                     } else {
                         let short: String = raw_q.chars().take(18).collect();
-                        if raw_q.chars().count() > 18 {
+                        let raw_lbl = if raw_q.chars().count() > 18 {
                             format!("{short}...")
                         } else {
                             short
-                        }
+                        };
+                        format_bidi_auto(&raw_lbl).into_owned()
                     };
                     egui::Frame::NONE
                         .fill(if is_cur { p.bg_pill_active } else { p.bg_surface })
@@ -2415,7 +2451,7 @@ impl SearchApp {
                     paint_typed_entry_icon(ui, &row.name, row.is_dir);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(&row.name)
+                            egui::RichText::new(format_bidi_path(&row.name).as_ref())
                                 .size(14.5)
                                 .strong()
                                 .color(p.text_primary),
@@ -2499,7 +2535,7 @@ impl SearchApp {
                         ui.label(egui::RichText::new(loc.tr("details.folder", "Folder")).size(12.0).color(p.text_muted));
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(&row.parent_path)
+                                egui::RichText::new(format_bidi_path(&row.parent_path).as_ref())
                                     .size(11.5)
                                     .color(p.text_secondary),
                             )
@@ -2545,7 +2581,7 @@ impl SearchApp {
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::Label::new(
-                                                egui::RichText::new(text)
+                                                egui::RichText::new(format_bidi_auto(text).as_ref())
                                                     .monospace()
                                                     .size(11.5)
                                                     .color(p.text_primary),
@@ -3097,7 +3133,7 @@ impl SearchApp {
                             ui.add_space(8.0);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(ext_str)
+                                    egui::RichText::new(format_bidi_path(ext_str).as_ref())
                                         .size(11.5)
                                         .color(p.text_muted),
                                 )
@@ -3116,10 +3152,13 @@ impl SearchApp {
                             compact_path(&r.parent_path, width, |ch| fonts.glyph_width(&font, ch))
                         });
                         let shortened = path != r.parent_path;
-                        let text = egui::RichText::new(path).font(font).color(p.text_secondary);
+                        let vis_path = format_bidi_path(path.as_ref());
+                        let text = egui::RichText::new(vis_path.as_ref())
+                            .font(font)
+                            .color(p.text_secondary);
                         let response = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::hover()));
                         if shortened {
-                            response.on_hover_text(&r.parent_path);
+                            response.on_hover_text(format_bidi_path(&r.parent_path).as_ref());
                         }
                     });
 
@@ -3544,15 +3583,18 @@ impl SearchApp {
                 .fixed_size(Vec2::new(400.0, 120.0))
                 .show(ctx, |ui| {
                     let prompt = if targets.len() == 1 {
-                        format!("Move \"{}\" to the Recycle Bin?", targets[0].1)
+                        format!(
+                            "Move \"{}\" to the Recycle Bin?",
+                            format_bidi_path(&targets[0].1)
+                        )
                     } else {
                         format!("Move {} selected items to the Recycle Bin?", targets.len())
                     };
                     ui.label(egui::RichText::new(prompt).size(13.0).color(p.text_primary));
                     let preview_path = if targets.len() == 1 {
-                        targets[0].0.clone()
+                        format_bidi_path(&targets[0].0).into_owned()
                     } else {
-                        format!("{}, ...", targets[0].0)
+                        format!("{}, ...", format_bidi_path(&targets[0].0))
                     };
                     ui.label(
                         egui::RichText::new(preview_path)
@@ -4080,6 +4122,13 @@ fn build_highlighted_job(
         background: p.bg_match_pill,
         ..Default::default()
     };
+
+    if needs_bidi_shaping(text) {
+        for (seg, is_hi) in format_bidi_highlighted(text, spans, BaseDirection::Ltr) {
+            job.append(&seg, 0.0, if is_hi { highlight.clone() } else { normal.clone() });
+        }
+        return job;
+    }
 
     if spans.is_empty() {
         job.append(text, 0.0, normal);

@@ -114,11 +114,14 @@ pub const ICON_FOLDER_STROKE: Color32 = Color32::from_rgb(202, 138, 4);
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let mut append_proportional = |name: &str, path: &str, make_primary: bool| {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+    let mut register_font = |name: &str, path: &str, proportional: bool, make_primary: bool, monospace: bool| -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        fonts
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+        if proportional {
             let list = fonts
                 .families
                 .entry(FontFamily::Proportional)
@@ -129,40 +132,112 @@ pub fn install_fonts(ctx: &egui::Context) {
                 list.push(name.into());
             }
         }
+        if monospace {
+            let list = fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default();
+            if make_primary && !proportional {
+                list.insert(0, name.into());
+            } else {
+                list.push(name.into());
+            }
+        }
+        true
     };
+    let mut register_first = |name: &str, paths: &[&str], proportional: bool, make_primary: bool, monospace: bool| {
+        for path in paths {
+            if register_font(name, path, proportional, make_primary, monospace) {
+                break;
+            }
+        }
+    };
+    let _ = &mut register_first;
 
     #[cfg(windows)]
     {
-        append_proportional("segoe", r"C:\Windows\Fonts\segoeui.ttf", true);
-        append_proportional("arabic_tahoma", r"C:\Windows\Fonts\tahoma.ttf", false);
-        append_proportional("cjk_zh", r"C:\Windows\Fonts\msyh.ttc", false);
-        append_proportional("cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", false);
-        append_proportional("cjk_ko", r"C:\Windows\Fonts\malgun.ttf", false);
-        append_proportional("indic", r"C:\Windows\Fonts\Nirmala.ttf", false);
+        register_font("segoe", r"C:\Windows\Fonts\segoeui.ttf", true, true, false);
+        register_font("arabic_tahoma", r"C:\Windows\Fonts\tahoma.ttf", true, false, true);
+        register_font("arabic_arial", r"C:\Windows\Fonts\arial.ttf", true, false, true);
+        register_font("cjk_zh", r"C:\Windows\Fonts\msyh.ttc", true, false, true);
+        register_font("cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", true, false, false);
+        register_font("cjk_ko", r"C:\Windows\Fonts\malgun.ttf", true, false, false);
+        register_font("indic", r"C:\Windows\Fonts\Nirmala.ttf", true, false, false);
+        register_font("consolas", r"C:\Windows\Fonts\consola.ttf", false, true, true);
+        // Ensure `consolas` remains at index 0 of Monospace while Arabic/Persian/CJK act as fallbacks.
+        if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+            if let Some(pos) = mono.iter().position(|n| n == "consolas") {
+                let c = mono.remove(pos);
+                mono.insert(0, c);
+            }
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        append_proportional("sf_sys", "/System/Library/Fonts/SFNS.ttf", true);
-        append_proportional("arabic_geeza", "/System/Library/Fonts/GeezaPro.ttc", false);
-        append_proportional("cjk_zh", "/System/Library/Fonts/PingFang.ttc", false);
+        register_font("sf_sys", "/System/Library/Fonts/SFNS.ttf", true, true, false);
+        register_first(
+            "arabic_tahoma",
+            &[
+                "/System/Library/Fonts/Supplemental/Tahoma.ttf",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/Library/Fonts/Arial.ttf",
+            ],
+            true,
+            false,
+            true,
+        );
+        register_font("arabic_geeza", "/System/Library/Fonts/GeezaPro.ttc", true, false, true);
+        register_font("cjk_zh", "/System/Library/Fonts/PingFang.ttc", true, false, true);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        append_proportional("noto_sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", false);
-        append_proportional("noto_arabic", "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", false);
-        append_proportional("noto_cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false);
+        register_first(
+            "noto_sans",
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ],
+            true,
+            false,
+            false,
+        );
+        register_first(
+            "vazirmatn",
+            &[
+                "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Regular.ttf",
+                "/usr/share/fonts/vazirmatn/Vazirmatn-Regular.ttf",
+            ],
+            true,
+            false,
+            true,
+        );
+        register_first(
+            "noto_arabic",
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+                "/usr/share/fonts/noto/NotoNaskhArabic-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            ],
+            true,
+            false,
+            true,
+        );
+        register_first(
+            "noto_cjk",
+            &[
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            ],
+            true,
+            false,
+            true,
+        );
     }
 
-    if let Ok(consolas) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
-        fonts
-            .font_data
-            .insert("consolas".into(), Arc::new(FontData::from_owned(consolas)));
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .insert(0, "consolas".into());
-    }
     ctx.set_fonts(fonts);
 }
 

@@ -82,10 +82,13 @@ impl SearchApp {
                     }
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(&self.disk_usage.current_path)
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
+                        egui::RichText::new(
+                            crate::bidi_shaper::format_bidi_path(&self.disk_usage.current_path)
+                                .as_ref(),
+                        )
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
                     );
                     if self.disk_usage.loading {
                         ui.label(
@@ -193,10 +196,12 @@ impl SearchApp {
                             paint_typed_entry_icon(ui, &item.name, item.is_dir);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&item.name)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(p.text_primary),
+                                    egui::RichText::new(
+                                        crate::bidi_shaper::format_bidi_path(&item.name).as_ref(),
+                                    )
+                                    .size(13.0)
+                                    .strong()
+                                    .color(p.text_primary),
                                 )
                                 .truncate()
                                 .sense(egui::Sense::hover()),
@@ -399,9 +404,11 @@ impl SearchApp {
                             paint_typed_entry_icon(ui, &item.name, item.is_dir);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&item.name)
-                                        .size(13.0)
-                                        .color(p.text_primary),
+                                    egui::RichText::new(
+                                        crate::bidi_shaper::format_bidi_path(&item.name).as_ref(),
+                                    )
+                                    .size(13.0)
+                                    .color(p.text_primary),
                                 )
                                 .truncate()
                                 .sense(egui::Sense::hover()),

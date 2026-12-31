@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use crate::bidi_shaper::{format_bidi, format_bidi_auto, needs_bidi_shaping, BaseDirection};
+
 pub const EMBEDDED_EN_JSON: &str = include_str!("../locales/en.json");
 
 #[derive(Debug, Clone)]
@@ -9,12 +11,35 @@ pub struct LocaleCatalog {
     pub code: String,
     pub display_name: String,
     strings: HashMap<String, String>,
+    visual_strings: HashMap<String, String>,
 }
 
 impl Default for LocaleCatalog {
     fn default() -> Self {
         Self::english()
     }
+}
+
+fn build_visual_strings(
+    strings: &HashMap<String, String>,
+    base: BaseDirection,
+) -> HashMap<String, String> {
+    let mut visual = HashMap::new();
+    for (k, v) in strings {
+        if !v.contains('{') && needs_bidi_shaping(v) {
+            visual.insert(k.clone(), format_bidi(v, base).into_owned());
+        }
+    }
+    visual
+}
+
+fn is_rtl_code_or_meta(code: &str, strings: &HashMap<String, String>) -> bool {
+    if let Some(dir) = strings.get("_meta.direction") {
+        return dir.trim().eq_ignore_ascii_case("rtl");
+    }
+    let lc = code.to_ascii_lowercase();
+    let base = lc.split(['-', '_']).next().unwrap_or("");
+    matches!(base, "ar" | "he" | "fa" | "ur" | "ps" | "sd")
 }
 
 impl LocaleCatalog {
@@ -24,6 +49,7 @@ impl LocaleCatalog {
             code: "en".to_string(),
             display_name: "English".to_string(),
             strings,
+            visual_strings: HashMap::new(),
         }
     }
 
@@ -43,7 +69,7 @@ impl LocaleCatalog {
                     .or_else(|| parsed.get("_meta.language_name"))
                 {
                     if !n.trim().is_empty() {
-                        display_name = n.clone();
+                        display_name = format_bidi_auto(n).into_owned();
                     }
                 }
                 for (k, v) in parsed {
@@ -51,10 +77,18 @@ impl LocaleCatalog {
                         base.insert(k, v);
                     }
                 }
+                let rtl = is_rtl_code_or_meta(&clean, &base);
+                let base_dir = if rtl {
+                    BaseDirection::Rtl
+                } else {
+                    BaseDirection::Auto
+                };
+                let visual_strings = build_visual_strings(&base, base_dir);
                 return Self {
                     code: clean,
                     display_name,
                     strings: base,
+                    visual_strings,
                 };
             }
         }
@@ -63,28 +97,38 @@ impl LocaleCatalog {
 
     #[inline]
     pub fn is_rtl(&self) -> bool {
-        if let Some(dir) = self.strings.get("_meta.direction") {
-            return dir.trim().eq_ignore_ascii_case("rtl");
-        }
-        let lc = self.code.to_ascii_lowercase();
-        let base = lc.split(['-', '_']).next().unwrap_or("");
-        matches!(base, "ar" | "he" | "fa" | "ur" | "ps" | "sd")
+        is_rtl_code_or_meta(&self.code, &self.strings)
     }
 
     #[inline]
     pub fn tr<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
-        self.strings
+        self.visual_strings
             .get(key)
+            .or_else(|| self.strings.get(key))
             .map(String::as_str)
             .unwrap_or(fallback)
     }
 
     pub fn tr_fmt(&self, key: &str, fallback: &str, vars: &[(&str, &str)]) -> String {
-        let mut out = self.tr(key, fallback).to_string();
+        let mut out = self
+            .strings
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or(fallback)
+            .to_string();
         for (name, val) in vars {
             out = out.replace(&format!("{{{name}}}"), val);
         }
-        out
+        if needs_bidi_shaping(&out) {
+            let base = if self.is_rtl() {
+                BaseDirection::Rtl
+            } else {
+                BaseDirection::Auto
+            };
+            format_bidi(&out, base).into_owned()
+        } else {
+            out
+        }
     }
 
     /// Discovers installed `<lang>.json` translation packs in `locales/` folders.
@@ -116,6 +160,7 @@ impl LocaleCatalog {
                             .cloned()
                     })
                     .filter(|s| !s.trim().is_empty())
+                    .map(|s| format_bidi_auto(&s).into_owned())
                     .unwrap_or_else(|| code.clone());
                 found.insert(code, label);
             }

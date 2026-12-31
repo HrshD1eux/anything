@@ -177,9 +177,11 @@ impl SearchApp {
                             format!("Scope: {scope}")
                         };
                         ui.label(
-                            egui::RichText::new(scope_str)
-                                .size(11.5)
-                                .color(p.text_muted),
+                            egui::RichText::new(
+                                crate::bidi_shaper::format_bidi_auto(&scope_str).as_ref(),
+                            )
+                            .size(11.5)
+                            .color(p.text_muted),
                         );
                     }
                 });
@@ -244,9 +246,11 @@ impl SearchApp {
                                 ui.horizontal(|ui| {
                                     paint_typed_entry_icon(ui, &item.name, false);
                                     ui.label(
-                                        egui::RichText::new(&full)
-                                            .size(12.0)
-                                            .color(p.text_secondary),
+                                        egui::RichText::new(
+                                            crate::bidi_shaper::format_bidi_path(&full).as_ref(),
+                                        )
+                                        .size(12.0)
+                                        .color(p.text_secondary),
                                     );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
