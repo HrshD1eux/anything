@@ -499,7 +499,7 @@ pre {
 /* Contributors */
 .contrib-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 16px;
 }
 
@@ -526,6 +526,18 @@ pre {
   object-fit: cover;
   flex-shrink: 0;
   background: var(--bg-subtle);
+}
+
+.contrib-avatar-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: #bfdbfe;
+  letter-spacing: 0.02em;
 }
 
 .contrib-body {
