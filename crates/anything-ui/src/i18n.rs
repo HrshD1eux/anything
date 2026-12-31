@@ -285,11 +285,35 @@ mod tests {
         assert_eq!(m.get("esc").map(String::as_str), Some("a\"b\\c\n中文"));
     }
 
+    fn extract_placeholders(text: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut start = None;
+        for (idx, ch) in text.char_indices() {
+            match ch {
+                '{' => start = Some(idx),
+                '}' => {
+                    if let Some(s) = start.take() {
+                        out.push(&text[s..=idx]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
     #[test]
     fn all_bundled_locale_files_parse_with_all_english_keys() {
+        const CORE_COMPLETE_LOCALES: &[&str] = &[
+            "en", "ar", "de", "es", "fr", "hi", "id", "it", "ja", "ko", "pt-BR", "ru", "tr", "vi",
+            "zh-CN", "zh-TW",
+        ];
+
         let en = LocaleCatalog::english();
         let locales_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
         let mut count = 0usize;
+        let mut core_count = 0usize;
         for entry in std::fs::read_dir(&locales_dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
@@ -297,6 +321,11 @@ mod tests {
                 continue;
             }
             count += 1;
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let is_core = CORE_COMPLETE_LOCALES.contains(&stem);
+            if is_core {
+                core_count += 1;
+            }
             let raw = std::fs::read_to_string(&path).unwrap();
             let parsed = parse_flat_json(&raw);
             assert!(
@@ -304,14 +333,44 @@ mod tests {
                 "locale file {} parsed empty",
                 path.display()
             );
-            for key in en.strings.keys() {
+            assert!(
+                parsed
+                    .get("_meta.native_name")
+                    .or_else(|| parsed.get("_meta.language_name"))
+                    .is_some_and(|v| !v.is_empty()),
+                "locale file {} missing `_meta.native_name` or `_meta.language_name`",
+                path.display()
+            );
+            for key in parsed.keys() {
                 assert!(
-                    parsed.get(key).is_some_and(|v| !v.is_empty()),
-                    "locale file {} missing key `{key}`",
+                    en.strings.contains_key(key),
+                    "locale file {} contains unknown key `{key}`",
                     path.display()
                 );
             }
+            for (key, en_val) in &en.strings {
+                match parsed.get(key).filter(|v| !v.is_empty()) {
+                    Some(val) => {
+                        assert_eq!(
+                            extract_placeholders(val),
+                            extract_placeholders(en_val),
+                            "locale file {} key `{key}` has mismatched placeholders",
+                            path.display()
+                        );
+                    }
+                    None if is_core => {
+                        panic!("core locale file {} missing key `{key}`", path.display());
+                    }
+                    None => {}
+                }
+            }
         }
+        assert_eq!(
+            core_count,
+            CORE_COMPLETE_LOCALES.len(),
+            "expected all {} core locale files, found {core_count}",
+            CORE_COMPLETE_LOCALES.len()
+        );
         assert!(count >= 16, "expected >= 16 locale files, got {count}");
     }
 
