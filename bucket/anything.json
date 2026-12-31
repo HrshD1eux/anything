@@ -1,12 +1,12 @@
 {
-    "version": "0.8.6",
+    "version": "0.8.7",
     "description": "Fast, open-source Rust desktop file search, disk-usage analyzer, and BLAKE3 duplicate finder.",
     "homepage": "https://hrshd1eux.github.io/anything/",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.6/Anything-0.8.6-win64-portable.zip",
-            "hash": "429b38706599deb452473f4cf0d81b386522438de76bbb03115281f764b2f0f1"
+            "url": "https://github.com/HrshD1eux/anything/releases/download/v0.8.7/Anything-0.8.7-win64-portable.zip",
+            "hash": "2fe416a4c527c56ddff1aafc82656aaa350347b9e2347dcec8237d9ced77b497"
         }
     },
     "bin": [
