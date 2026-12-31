@@ -177,6 +177,7 @@
   "options.theme_label": "Theme:",
   "options.language_label": "Language:",
   "options.always_on_top": "Always on top",
+  "options.stop_service_on_close": "Stop indexing service when Anything closes (0 MB when closed)",
   "options.hotkey_label": "Global toggle hotkey:",
   "options.hotkey_ok": "Registered",
   "options.hotkey_conflict": "In use by another app",

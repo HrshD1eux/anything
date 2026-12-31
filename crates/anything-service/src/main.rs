@@ -3,23 +3,25 @@ mod http_server;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
 use parking_lot::{Mutex, RwLock};
-use anything_core::{load_snapshot, save_snapshot, SearchIndex};
+use anything_core::{load_snapshot, save_snapshot, trim_current_process_working_set, SearchIndex};
 use anything_ipc::pipe::{serve_single_connection, PipeHandle};
 use anything_ipc::{
     IpcDiskUsageEntry, IpcDuplicateGroup, IpcRequest, IpcResponse, IpcRow, IpcSearchModes,
     PipeServer,
 };
 #[cfg(windows)]
-use anything_fs::usn::spawn_usn_watcher;
+use anything_fs::usn::{catchup_usn_since_snapshot, spawn_usn_watcher};
 #[cfg(windows)]
 use anything_fs::volume::query_usn_journal;
+#[cfg(windows)]
+use anything_fs::rescan_ntfs_volume;
 use anything_fs::{
     enumerate_non_ntfs_fixed_roots, enumerate_ntfs_volumes, index_directory_walk_with_id,
     index_ntfs_volumes_parallel, is_elevated, spawn_directory_watcher,
@@ -27,18 +29,23 @@ use anything_fs::{
 use anything_query::{
     collect_duplicate_size_candidates, compute_all_folder_totals,
     execute_query_ids_narrowed_with_superset, execute_query_ids_with_lock_and_narrow,
-    finalize_duplicates, materialize_rows, query_disk_usage, warm_empty_caches,
-    CachedFolderTotals, CachedQueryIds, DupeMode, ScopedContentIndex, SortDir, SortField,
+    finalize_duplicates, materialize_rows, query_disk_usage, CachedFolderTotals, CachedQueryIds,
+    DupeMode, ScopedContentIndex, SortDir, SortField,
 };
 use tracing::{error, info, warn};
 #[cfg(windows)]
 use windows::core::PCWSTR;
 #[cfg(windows)]
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HLOCAL};
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
+};
+#[cfg(windows)]
+use windows::Win32::System::Services::{
+    CloseServiceHandle, OpenSCManagerW, OpenServiceW, SetServiceObjectSecurity,
+    SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_QUERY_STATUS,
 };
 #[cfg(windows)]
 use windows_service::{
@@ -174,7 +181,7 @@ fn install_service() -> Result<()> {
         name: std::ffi::OsString::from(SERVICE_NAME),
         display_name: std::ffi::OsString::from("Anything Indexing Service"),
         service_type: ServiceType::OWN_PROCESS,
-        start_type: ServiceStartType::AutoStart,
+        start_type: ServiceStartType::OnDemand,
         error_control: ServiceErrorControl::Normal,
         executable_path: exe_path,
         launch_arguments: Vec::new(),
@@ -182,15 +189,70 @@ fn install_service() -> Result<()> {
         account_name: None,
         account_password: None,
     };
-    let service = manager.create_service(
+    let service = match manager.create_service(
         &info,
-        ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
-    )?;
+        ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+    ) {
+        Ok(s) => s,
+        Err(_) => {
+            let existing = manager.open_service(
+                SERVICE_NAME,
+                ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+            )?;
+            let _ = existing.change_config(&info);
+            existing
+        }
+    };
     let _ = service.set_description(
-        "Maintains a real-time NTFS MFT and USN Change Journal index for Anything.",
+        "On-demand real-time NTFS MFT and USN Change Journal indexer for Anything (stops when closed to keep idle memory at 0 MB).",
     );
-    service.start(&[] as &[&str])?;
-    println!("Installed and started {SERVICE_NAME}");
+    let _ = grant_interactive_user_service_control();
+    let _ = service.start(&[] as &[&str]);
+    println!("Installed {SERVICE_NAME} (on-demand with user start/stop access)");
+    Ok(())
+}
+
+/// Grants Interactive Users (`IU`) `SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS` on
+/// `AnythingService` so un-elevated `anything.exe` starts the service cleanly on open with zero
+/// UAC prompt and stops it on exit (`0 MB` idle).
+#[cfg(windows)]
+fn grant_interactive_user_service_control() -> Result<()> {
+    use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    const WRITE_DAC_ACCESS: u32 = 0x0004_0000;
+    const SDDL_REVISION_1: u32 = 1;
+    // SY: full, BA: full, IU: query config/status/interrogate/read + START(RP) + STOP(WP), SU: standard
+    let sddl: Vec<u16> = "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRPWP;;;IU)(A;;CCLCSWLOCRRC;;;SU)"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )?;
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT);
+        if let Ok(scm_h) = scm {
+            let svc_name: Vec<u16> = SERVICE_NAME
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Ok(svc_h) = OpenServiceW(
+                scm_h,
+                PCWSTR(svc_name.as_ptr()),
+                SERVICE_CHANGE_CONFIG | SERVICE_QUERY_STATUS | WRITE_DAC_ACCESS,
+            ) {
+                let _ = SetServiceObjectSecurity(svc_h, DACL_SECURITY_INFORMATION, sd);
+                let _ = CloseServiceHandle(svc_h);
+            }
+            let _ = CloseServiceHandle(scm_h);
+        }
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
     Ok(())
 }
 
@@ -323,7 +385,9 @@ struct CacheKey {
     revision: u64,
 }
 
-const MAX_NARROW_CACHE_IDS: usize = 1_500_000;
+const MAX_NARROW_CACHE_IDS: usize = 1_000_000;
+const IDLE_TRIM_AFTER_MS: u64 = 5_000;
+const PERIODIC_WS_TRIM_SECS: u64 = 30;
 
 struct CachedQueryEntry {
     key: CacheKey,
@@ -362,6 +426,9 @@ struct DaemonState {
     index: Arc<RwLock<SearchIndex>>,
     indexing: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    started_at: Instant,
+    last_activity_ms: AtomicU64,
+    caches_trimmed: AtomicBool,
     includes_path: PathBuf,
     content_roots_path: PathBuf,
     content_index: Arc<RwLock<ScopedContentIndex>>,
@@ -374,6 +441,51 @@ struct DaemonState {
     etp_server: Mutex<EtpServerState>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
     active_dupe_cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl DaemonState {
+    #[inline]
+    fn touch_activity(&self) {
+        let elapsed = self.started_at.elapsed().as_millis() as u64;
+        self.last_activity_ms.store(elapsed, Ordering::Relaxed);
+        self.caches_trimmed.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Drops reconstructible secondary caches and trims OS working set while preserving `SearchIndex`
+/// and the tiny ~200 KB `empty_query_cache` so waking back up takes <2 ms.
+fn trim_daemon_memory(state: &DaemonState) {
+    *state.totals_cache.lock() = None;
+    state.narrow_cache.lock().clear();
+    {
+        let mut qc = state.query_cache.lock();
+        while qc.len() > 2 {
+            qc.pop_front();
+        }
+        qc.shrink_to_fit();
+    }
+    {
+        let mut nc = state.narrow_cache.lock();
+        nc.clear();
+        nc.shrink_to_fit();
+    }
+    {
+        let idx = state.index.read();
+        *idx.dir_rank_cache.lock() = None;
+        *idx.name_order_cache.lock() = None;
+    }
+    {
+        let need_compact = {
+            let idx = state.index.read();
+            idx.dead_name_bytes >= 1_048_576
+        };
+        if need_compact {
+            let mut idx = state.index.write();
+            idx.compact_arenas();
+        }
+    }
+    state.caches_trimmed.store(true, Ordering::Relaxed);
+    trim_current_process_working_set();
 }
 
 fn run_daemon(
@@ -427,13 +539,16 @@ fn run_daemon(
         index: Arc::clone(&index),
         indexing: Arc::clone(&indexing_flag),
         stop: Arc::clone(&stop),
+        started_at: Instant::now(),
+        last_activity_ms: AtomicU64::new(0),
+        caches_trimmed: AtomicBool::new(false),
         includes_path: includes_path.clone(),
         content_roots_path: content_roots_path.clone(),
         content_index: Arc::new(RwLock::new(ScopedContentIndex::empty())),
         custom_includes: Mutex::new(Vec::new()),
         empty_query_cache: Mutex::new(None),
-        query_cache: Mutex::new(VecDeque::with_capacity(64)),
-        narrow_cache: Mutex::new(VecDeque::with_capacity(2)),
+        query_cache: Mutex::new(VecDeque::with_capacity(16)),
+        narrow_cache: Mutex::new(VecDeque::with_capacity(1)),
         totals_cache: Mutex::new(None),
         http_server: Mutex::new(HttpServerState {
             enabled: initial_http_handle.is_some(),
@@ -556,6 +671,34 @@ fn run_daemon(
                     info!(entries = loaded.live_count, "loaded valid snapshot");
                     *index.write() = loaded;
                     loaded_valid = true;
+
+                    // Replay only USN deltas written while Anything was closed instead of full $MFT scan.
+                    let vol_entries: Vec<(u16, String)> = {
+                        let idx = index.read();
+                        idx.volumes
+                            .iter()
+                            .filter(|v| v.is_ntfs)
+                            .map(|v| (v.id, v.root_label.clone()))
+                            .collect()
+                    };
+                    #[cfg(windows)]
+                    for vol in &ntfs_volumes {
+                        if let Some((vid, _)) =
+                            vol_entries.iter().find(|(_, lbl)| *lbl == vol.root_label)
+                        {
+                            if !catchup_usn_since_snapshot(&index, vol, *vid) {
+                                warn!(volume = %vol.root_label, "USN catch-up stale; rescanning volume");
+                                let mut guard = index.write();
+                                if let Err(e) = rescan_ntfs_volume(&mut guard, *vid, vol) {
+                                    warn!(volume = %vol.root_label, error = %e, "single-volume rescan failed");
+                                    loaded_valid = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    let _ = vol_entries;
                 } else {
                     info!("snapshot USN journal mismatch; performing full MFT scan");
                 }
@@ -643,16 +786,29 @@ fn run_daemon(
         ));
     }
 
-    // Pre-warm the sorted name index + exclude mask so the first empty query returns in <1 ms.
-    warm_empty_caches(&index.read(), &[]);
+    // Release temporary MFT scan / snapshot load working-set pages immediately after startup.
+    trim_current_process_working_set();
 
     info!("Anything daemon ready");
     let mut last_saved_rev = index.read().revision;
     let mut ticks_since_save = 0u64;
+    let mut ticks_since_ws_trim = 0u64;
 
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(250));
         ticks_since_save += 1;
+        ticks_since_ws_trim += 1;
+
+        let now_ms = state.started_at.elapsed().as_millis() as u64;
+        let idle_ms = now_ms.saturating_sub(state.last_activity_ms.load(Ordering::Relaxed));
+        if idle_ms >= IDLE_TRIM_AFTER_MS && !state.caches_trimmed.load(Ordering::Relaxed) {
+            trim_daemon_memory(&state);
+            ticks_since_ws_trim = 0;
+        } else if idle_ms >= IDLE_TRIM_AFTER_MS && ticks_since_ws_trim >= PERIODIC_WS_TRIM_SECS * 4 {
+            ticks_since_ws_trim = 0;
+            trim_current_process_working_set();
+        }
+
         if ticks_since_save >= SNAPSHOT_INTERVAL_SECS * 4 {
             ticks_since_save = 0;
             let cur_rev = index.read().revision;
@@ -662,6 +818,7 @@ fn run_daemon(
                 } else {
                     last_saved_rev = cur_rev;
                 }
+                trim_current_process_working_set();
             }
         }
     }
@@ -832,9 +989,21 @@ fn snapshot_matches_journals(loaded: &SearchIndex, volumes: &[anything_fs::NtfsV
 }
 
 fn handle_request(state: &Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
+    if !matches!(req, IpcRequest::TrimMemory | IpcRequest::Shutdown | IpcRequest::Status) {
+        state.touch_activity();
+    }
     let is_indexing = state.indexing.load(Ordering::Relaxed);
     match req {
         IpcRequest::Ping => IpcResponse::Pong,
+        IpcRequest::TrimMemory => {
+            trim_daemon_memory(state);
+            IpcResponse::MemoryTrimmed
+        }
+        IpcRequest::Shutdown => {
+            info!("received IPC shutdown request; saving snapshot and stopping daemon");
+            state.stop.store(true, Ordering::SeqCst);
+            IpcResponse::ShuttingDown
+        }
         IpcRequest::Status => {
             let idx = state.index.read();
             IpcResponse::Status {
@@ -1307,7 +1476,7 @@ fn handle_cached_query(
                     && e.excludes == excludes
                     && e.query == query)
             });
-            if nguard.len() >= 2 {
+            if nguard.len() >= 1 {
                 nguard.pop_front();
             }
             nguard.push_back(NarrowCacheEntry {
@@ -1327,7 +1496,7 @@ fn handle_cached_query(
             });
         } else {
             let mut guard = state.query_cache.lock();
-            if guard.len() >= 64 {
+            if guard.len() >= 16 {
                 guard.pop_front();
             }
             guard.push_back(CachedQueryEntry {

@@ -177,6 +177,7 @@
   "options.theme_label": "テーマ:",
   "options.language_label": "言語:",
   "options.always_on_top": "常に最前面に表示",
+  "options.stop_service_on_close": "Anything終了時にインデックスサービスを停止する (終了時0 MB)",
   "options.hotkey_label": "グローバルホットキー:",
   "options.hotkey_ok": "登録済み",
   "options.hotkey_conflict": "他のアプリで使用中",

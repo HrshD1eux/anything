@@ -26,20 +26,33 @@ pub enum DupeMode {
 
 #[derive(Debug, Clone)]
 pub struct CachedFolderTotals {
-    pub folder_sizes: Vec<u64>,
-    pub item_counts: Vec<u32>,
+    /// Sorted EntryIds of indexed directories (so ~88% non-directory files take 0 bytes).
+    dir_ids: Vec<u32>,
+    folder_sizes: Vec<u64>,
+    item_counts: Vec<u32>,
     pub total_bytes: u64,
     pub sync_revision: u64,
 }
 
 impl CachedFolderTotals {
+    #[inline]
+    pub fn folder_size(&self, entry_id: u32) -> u64 {
+        self.dir_ids
+            .binary_search(&entry_id)
+            .map(|pos| self.folder_sizes[pos])
+            .unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn item_count(&self, entry_id: u32) -> u32 {
+        self.dir_ids
+            .binary_search(&entry_id)
+            .map(|pos| self.item_counts[pos])
+            .unwrap_or(0)
+    }
+
     /// Applies an incremental ancestor delta batch from `SearchIndex` in O(touched folders).
     pub fn apply_deltas(&mut self, index: &SearchIndex, batch: &FolderDeltaBatch) {
-        let n = index.len();
-        if self.folder_sizes.len() < n {
-            self.folder_sizes.resize(n, 0);
-            self.item_counts.resize(n, 0);
-        }
         if batch.global_bytes_delta > 0 {
             self.total_bytes = self
                 .total_bytes
@@ -50,23 +63,53 @@ impl CachedFolderTotals {
                 .saturating_sub((-batch.global_bytes_delta) as u64);
         }
 
+        let mut inserted_new = false;
+        let n = index.len();
         for (&anc_id, &(bytes_delta, items_delta)) in &batch.ancestor_deltas {
-            let cidx = anc_id as usize;
-            if cidx >= n {
+            if (anc_id as usize) >= n {
                 continue;
             }
+            let pos = match self.dir_ids.binary_search(&anc_id) {
+                Ok(p) => p,
+                Err(_) => {
+                    let p = self.dir_ids.len();
+                    self.dir_ids.push(anc_id);
+                    self.folder_sizes.push(0);
+                    self.item_counts.push(0);
+                    inserted_new = true;
+                    p
+                }
+            };
             if bytes_delta > 0 {
-                self.folder_sizes[cidx] =
-                    self.folder_sizes[cidx].saturating_add(bytes_delta as u64);
+                self.folder_sizes[pos] =
+                    self.folder_sizes[pos].saturating_add(bytes_delta as u64);
             } else if bytes_delta < 0 {
-                self.folder_sizes[cidx] =
-                    self.folder_sizes[cidx].saturating_sub((-bytes_delta) as u64);
+                self.folder_sizes[pos] =
+                    self.folder_sizes[pos].saturating_sub((-bytes_delta) as u64);
             }
             if items_delta > 0 {
-                self.item_counts[cidx] = self.item_counts[cidx].saturating_add(items_delta as u32);
+                self.item_counts[pos] = self.item_counts[pos].saturating_add(items_delta as u32);
             } else if items_delta < 0 {
-                self.item_counts[cidx] =
-                    self.item_counts[cidx].saturating_sub((-items_delta) as u32);
+                self.item_counts[pos] =
+                    self.item_counts[pos].saturating_sub((-items_delta) as u32);
+            }
+        }
+        if inserted_new {
+            let mut entries: Vec<(u32, u64, u32)> = self
+                .dir_ids
+                .iter()
+                .zip(self.folder_sizes.iter())
+                .zip(self.item_counts.iter())
+                .map(|((&id, &sz), &cnt)| (id, sz, cnt))
+                .collect();
+            entries.sort_unstable_by_key(|&(id, _, _)| id);
+            self.dir_ids.clear();
+            self.folder_sizes.clear();
+            self.item_counts.clear();
+            for (id, sz, cnt) in entries {
+                self.dir_ids.push(id);
+                self.folder_sizes.push(sz);
+                self.item_counts.push(cnt);
             }
         }
         self.sync_revision = index.revision;
@@ -202,10 +245,25 @@ pub fn compute_all_folder_totals(index: &SearchIndex) -> CachedFolderTotals {
         }
     }
 
+    let mut dir_ids = Vec::with_capacity(n / 8);
+    let mut compact_sizes = Vec::with_capacity(n / 8);
+    let mut compact_counts = Vec::with_capacity(n / 8);
+    for idx in 0..n {
+        if index.flags[idx] & (FLAG_DIR | FLAG_DELETED) == FLAG_DIR {
+            dir_ids.push(idx as u32);
+            compact_sizes.push(folder_sizes[idx]);
+            compact_counts.push(item_counts[idx]);
+        }
+    }
+    dir_ids.shrink_to_fit();
+    compact_sizes.shrink_to_fit();
+    compact_counts.shrink_to_fit();
+
     index.delta_log.lock().reset_at(index.revision);
     CachedFolderTotals {
-        folder_sizes,
-        item_counts,
+        dir_ids,
+        folder_sizes: compact_sizes,
+        item_counts: compact_counts,
         total_bytes,
         sync_revision: index.revision,
     }
@@ -234,8 +292,8 @@ pub fn query_disk_usage(
                         entry_id: rid,
                         name: vol.root_label.clone(),
                         full_path: vol.root_label.clone(),
-                        size: totals.folder_sizes[ridx],
-                        item_count: totals.item_counts[ridx],
+                        size: totals.folder_size(rid),
+                        item_count: totals.item_count(rid),
                         is_dir: true,
                         is_volume_root: true,
                         volume_total_bytes,
@@ -278,11 +336,11 @@ pub fn query_disk_usage(
                     if cidx < index.len() && (index.flags[cidx] & FLAG_DELETED == 0) {
                         let is_dir = index.flags[cidx] & FLAG_DIR != 0;
                         let size = if is_dir {
-                            totals.folder_sizes[cidx]
+                            totals.folder_size(cur)
                         } else {
                             index.disk_size(cur)
                         };
-                        let item_count = if is_dir { totals.item_counts[cidx] } else { 1 };
+                        let item_count = if is_dir { totals.item_count(cur) } else { 1 };
                         items.push(DiskUsageEntry {
                             entry_id: cur,
                             name: index.name(cur).to_string(),
@@ -301,8 +359,8 @@ pub fn query_disk_usage(
 
             items.sort_unstable_by(|a, b| b.size.cmp(&a.size));
             items.truncate(limit);
-            let total_size = if tidx < totals.folder_sizes.len() {
-                totals.folder_sizes[tidx]
+            let total_size = if tidx < index.len() && (index.flags[tidx] & FLAG_DIR != 0) {
+                totals.folder_size(target_id)
             } else {
                 items.iter().map(|i| i.size).sum()
             };

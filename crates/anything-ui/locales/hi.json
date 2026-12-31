@@ -177,6 +177,7 @@
   "options.theme_label": "थीम:",
   "options.language_label": "भाषा:",
   "options.always_on_top": "हमेशा सबसे ऊपर रखें",
+  "options.stop_service_on_close": "Anything बंद होने पर इंडेक्सिंग सेवा रोकें (बंद होने पर 0 MB)",
   "options.hotkey_label": "ग्लोबल शॉर्टकट कुंजी:",
   "options.hotkey_ok": "पंजीकृत",
   "options.hotkey_conflict": "किसी अन्य ऐप द्वारा उपयोग में",

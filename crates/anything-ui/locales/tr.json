@@ -177,6 +177,7 @@
   "options.theme_label": "Tema:",
   "options.language_label": "Dil:",
   "options.always_on_top": "Her zaman üstte",
+  "options.stop_service_on_close": "Anything kapatıldığında dizinleme hizmetini durdur (kapalıyken 0 MB)",
   "options.hotkey_label": "Genel kısayol:",
   "options.hotkey_ok": "Kayıtlı",
   "options.hotkey_conflict": "Başka uygulama kullanıyor",

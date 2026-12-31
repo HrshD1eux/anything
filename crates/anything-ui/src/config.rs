@@ -116,6 +116,7 @@ pub struct AppConfig {
     pub language: String,
     pub hotkey: HotkeyChoice,
     pub always_on_top: bool,
+    pub stop_service_on_close: bool,
     pub excludes_enabled: bool,
     pub show_ext_col: bool,
     pub show_attr_col: bool,
@@ -135,6 +136,7 @@ impl Default for AppConfig {
             language: "en".to_string(),
             hotkey: HotkeyChoice::AltSpace,
             always_on_top: false,
+            stop_service_on_close: true,
             excludes_enabled: true,
             show_ext_col: false,
             show_attr_col: false,
@@ -230,6 +232,7 @@ impl AppConfig {
             language: "en".to_string(),
             hotkey: HotkeyChoice::AltSpace,
             always_on_top: false,
+            stop_service_on_close: true,
             excludes_enabled: true,
             show_ext_col: false,
             show_attr_col: false,
@@ -263,6 +266,7 @@ impl AppConfig {
                 }
                 "hotkey" => cfg.hotkey = HotkeyChoice::from_str_lossy(v),
                 "always_on_top" => cfg.always_on_top = v.trim() == "true",
+                "stop_service_on_close" => cfg.stop_service_on_close = v.trim() != "false",
                 "excludes_enabled" => cfg.excludes_enabled = v.trim() != "false",
                 "show_ext_col" => cfg.show_ext_col = v.trim() == "true",
                 "show_attr_col" => cfg.show_attr_col = v.trim() == "true",
@@ -327,6 +331,7 @@ impl AppConfig {
         out.push_str(&format!("language={}\n", self.language));
         out.push_str(&format!("hotkey={}\n", self.hotkey.id_str()));
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
+        out.push_str(&format!("stop_service_on_close={}\n", self.stop_service_on_close));
         out.push_str(&format!("excludes_enabled={}\n", self.excludes_enabled));
         out.push_str(&format!("show_ext_col={}\n", self.show_ext_col));
         out.push_str(&format!("show_attr_col={}\n", self.show_attr_col));

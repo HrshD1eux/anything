@@ -177,6 +177,7 @@
   "options.theme_label": "Tema:",
   "options.language_label": "Idioma:",
   "options.always_on_top": "Siempre visible",
+  "options.stop_service_on_close": "Detener el servicio de indexación al cerrar Anything (0 MB al cerrar)",
   "options.hotkey_label": "Atajo global:",
   "options.hotkey_ok": "Registrado",
   "options.hotkey_conflict": "En uso por otra aplicación",

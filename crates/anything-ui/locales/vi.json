@@ -177,6 +177,7 @@
   "options.theme_label": "Giao diện:",
   "options.language_label": "Ngôn ngữ:",
   "options.always_on_top": "Luôn ở trên cùng",
+  "options.stop_service_on_close": "Dừng dịch vụ lập chỉ mục khi đóng Anything (0 MB khi đã đóng)",
   "options.hotkey_label": "Phím tắt toàn cục:",
   "options.hotkey_ok": "Đã đăng ký",
   "options.hotkey_conflict": "Đang bị ứng dụng khác dùng",

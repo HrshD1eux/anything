@@ -177,6 +177,7 @@
   "options.theme_label": "Тема:",
   "options.language_label": "Язык:",
   "options.always_on_top": "Поверх всех окон",
+  "options.stop_service_on_close": "Останавливать службу индексации при закрытии Anything (0 МБ в закрытом состоянии)",
   "options.hotkey_label": "Глобальная клавиша:",
   "options.hotkey_ok": "Зарегистрирована",
   "options.hotkey_conflict": "Занята другой программой",

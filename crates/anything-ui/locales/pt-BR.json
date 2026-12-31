@@ -177,6 +177,7 @@
   "options.theme_label": "Tema:",
   "options.language_label": "Idioma:",
   "options.always_on_top": "Sempre no topo",
+  "options.stop_service_on_close": "Parar serviço de indexação ao fechar o Anything (0 MB quando fechado)",
   "options.hotkey_label": "Atalho global:",
   "options.hotkey_ok": "Registrado",
   "options.hotkey_conflict": "Em uso por outro aplicativo",

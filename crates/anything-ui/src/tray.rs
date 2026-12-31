@@ -29,11 +29,11 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW,
-        PostQuitMessage, RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-        CW_USEDEFAULT, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-        WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW,
+        PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, TrackPopupMenu,
+        TranslateMessage, CW_USEDEFAULT, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG,
+        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_HOTKEY,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
 
     use super::TrayEvent;
@@ -67,6 +67,26 @@ impl Drop for SingleInstanceGuard {
             }
         }
     }
+}
+
+/// Counts currently alive `Anything` UI processes via their `AnythingTrayWindowClass` host HWNDs.
+pub fn active_ui_instances() -> usize {
+    let cls = to_wide(TRAY_CLASS_NAME);
+    let mut count = 0usize;
+    let mut after: Option<HWND> = None;
+    loop {
+        match unsafe { FindWindowExW(None, after, PCWSTR(cls.as_ptr()), PCWSTR::null()) } {
+            Ok(h) if !h.0.is_null() => {
+                count += 1;
+                after = Some(h);
+                if count >= 64 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    count
 }
 
 /// Acquires the single-instance mutex. If another instance is already running,
@@ -383,6 +403,10 @@ mod imp {
         Some(SingleInstanceGuard)
     }
 
+    pub fn active_ui_instances() -> usize {
+        1
+    }
+
     pub struct TrayHost;
 
     impl TrayHost {
@@ -403,4 +427,4 @@ mod imp {
 }
 
 #[allow(unused_imports)]
-pub use imp::{acquire_single_instance, SingleInstanceGuard, TrayHost};
+pub use imp::{acquire_single_instance, active_ui_instances, SingleInstanceGuard, TrayHost};

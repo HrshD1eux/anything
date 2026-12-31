@@ -11,9 +11,9 @@ use crate::index::{
     CacheDeltaLog, FolderDeltaBatch, FolderDeltaLog, FrnTable, SearchIndex, VolumeInfo,
 };
 
-const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX08";
-const SNAPSHOT_END_MAGIC: &[u8; 8] = b"ANYEND08";
-const IO_CHUNK_BYTES: usize = 64 * 1024;
+const SNAPSHOT_MAGIC: &[u8; 8] = b"ANYIDX09";
+const SNAPSHOT_END_MAGIC: &[u8; 8] = b"ANYEND09";
+const IO_CHUNK_BYTES: usize = 256 * 1024;
 
 #[inline]
 fn write_u16(w: &mut impl Write, v: u16) -> Result<()> {
@@ -47,27 +47,55 @@ fn write_str(w: &mut impl Write, s: &str) -> Result<()> {
 }
 
 fn write_u16_slice(w: &mut impl Write, slice: &[u16], scratch: &mut Vec<u8>) -> Result<()> {
-    let chunk_elems = IO_CHUNK_BYTES / 2;
-    for chunk in slice.chunks(chunk_elems) {
-        scratch.clear();
-        for &v in chunk {
-            scratch.extend_from_slice(&v.to_le_bytes());
+    #[cfg(target_endian = "little")]
+    {
+        let _ = scratch;
+        if !slice.is_empty() {
+            // SAFETY: `u16` has no padding, valid bit patterns for all values, and target is little-endian.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 2) };
+            w.write_all(bytes)?;
         }
-        w.write_all(scratch)?;
+        return Ok(());
     }
-    Ok(())
+    #[cfg(not(target_endian = "little"))]
+    {
+        let chunk_elems = IO_CHUNK_BYTES / 2;
+        for chunk in slice.chunks(chunk_elems) {
+            scratch.clear();
+            for &v in chunk {
+                scratch.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(scratch)?;
+        }
+        Ok(())
+    }
 }
 
 fn write_u32_slice(w: &mut impl Write, slice: &[u32], scratch: &mut Vec<u8>) -> Result<()> {
-    let chunk_elems = IO_CHUNK_BYTES / 4;
-    for chunk in slice.chunks(chunk_elems) {
-        scratch.clear();
-        for &v in chunk {
-            scratch.extend_from_slice(&v.to_le_bytes());
+    #[cfg(target_endian = "little")]
+    {
+        let _ = scratch;
+        if !slice.is_empty() {
+            // SAFETY: `u32` has no padding, valid bit patterns for all values, and target is little-endian.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(slice.as_ptr() as *const u8, slice.len() * 4) };
+            w.write_all(bytes)?;
         }
-        w.write_all(scratch)?;
+        return Ok(());
     }
-    Ok(())
+    #[cfg(not(target_endian = "little"))]
+    {
+        let chunk_elems = IO_CHUNK_BYTES / 4;
+        for chunk in slice.chunks(chunk_elems) {
+            scratch.clear();
+            for &v in chunk {
+                scratch.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(scratch)?;
+        }
+        Ok(())
+    }
 }
 
 #[inline]
@@ -113,35 +141,65 @@ fn read_str(r: &mut impl Read) -> Result<String> {
 }
 
 fn read_u16_vec(r: &mut impl Read, count: usize, scratch: &mut Vec<u8>) -> Result<Vec<u16>> {
-    let mut out = Vec::with_capacity(count);
-    let chunk_elems = IO_CHUNK_BYTES / 2;
-    let mut rem = count;
-    while rem > 0 {
-        let take = rem.min(chunk_elems);
-        scratch.resize(take * 2, 0);
-        r.read_exact(scratch)?;
-        for c in scratch.chunks_exact(2) {
-            out.push(u16::from_le_bytes([c[0], c[1]]));
+    #[cfg(target_endian = "little")]
+    {
+        let _ = scratch;
+        let mut out = vec![0u16; count];
+        if count > 0 {
+            // SAFETY: `u16` has no padding, valid bit patterns for all values, and target is little-endian.
+            let bytes =
+                unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, count * 2) };
+            r.read_exact(bytes)?;
         }
-        rem -= take;
+        return Ok(out);
     }
-    Ok(out)
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut out = Vec::with_capacity(count);
+        let chunk_elems = IO_CHUNK_BYTES / 2;
+        let mut rem = count;
+        while rem > 0 {
+            let take = rem.min(chunk_elems);
+            scratch.resize(take * 2, 0);
+            r.read_exact(scratch)?;
+            for c in scratch.chunks_exact(2) {
+                out.push(u16::from_le_bytes([c[0], c[1]]));
+            }
+            rem -= take;
+        }
+        Ok(out)
+    }
 }
 
 fn read_u32_vec(r: &mut impl Read, count: usize, scratch: &mut Vec<u8>) -> Result<Vec<u32>> {
-    let mut out = Vec::with_capacity(count);
-    let chunk_elems = IO_CHUNK_BYTES / 4;
-    let mut rem = count;
-    while rem > 0 {
-        let take = rem.min(chunk_elems);
-        scratch.resize(take * 4, 0);
-        r.read_exact(scratch)?;
-        for c in scratch.chunks_exact(4) {
-            out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+    #[cfg(target_endian = "little")]
+    {
+        let _ = scratch;
+        let mut out = vec![0u32; count];
+        if count > 0 {
+            // SAFETY: `u32` has no padding, valid bit patterns for all values, and target is little-endian.
+            let bytes =
+                unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, count * 4) };
+            r.read_exact(bytes)?;
         }
-        rem -= take;
+        return Ok(out);
     }
-    Ok(out)
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut out = Vec::with_capacity(count);
+        let chunk_elems = IO_CHUNK_BYTES / 4;
+        let mut rem = count;
+        while rem > 0 {
+            let take = rem.min(chunk_elems);
+            scratch.resize(take * 4, 0);
+            r.read_exact(scratch)?;
+            for c in scratch.chunks_exact(4) {
+                out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            rem -= take;
+        }
+        Ok(out)
+    }
 }
 
 /// Persists a `SearchIndex` snapshot cleanly via streaming I/O (zero full-index cloning).
@@ -203,9 +261,17 @@ pub fn save_snapshot(index: &SearchIndex, path: &Path) -> Result<()> {
 
         write_u32(&mut w, index.frn_maps.len() as u32)?;
         for tbl in &index.frn_maps {
-            let count = tbl.iter().count() as u64;
-            write_u64(&mut w, count)?;
-            for (frn, eid) in tbl.iter() {
+            let pages: Vec<(usize, &[u32])> = tbl.non_empty_pages().collect();
+            let max_page = pages.last().map(|(i, _)| i + 1).unwrap_or(0) as u32;
+            write_u32(&mut w, max_page)?;
+            write_u32(&mut w, pages.len() as u32)?;
+            for (page_idx, slice) in pages {
+                write_u32(&mut w, page_idx as u32)?;
+                write_u32_slice(&mut w, slice, &mut scratch)?;
+            }
+            let over = tbl.overflow_map();
+            write_u32(&mut w, over.len() as u32)?;
+            for (&frn, &eid) in over {
                 write_u64(&mut w, frn)?;
                 write_u32(&mut w, eid)?;
             }
@@ -307,15 +373,24 @@ pub fn load_snapshot(path: &Path) -> Result<SearchIndex> {
 
     let frn_map_cnt = read_u32(&mut r)? as usize;
     let mut frn_maps = Vec::with_capacity(frn_map_cnt);
+    let page_len = FrnTable::page_len();
     for _ in 0..frn_map_cnt {
-        let count = read_u64(&mut r)?;
-        let mut tbl = FrnTable::default();
-        for _ in 0..count {
+        let max_page = read_u32(&mut r)? as usize;
+        let page_cnt = read_u32(&mut r)? as usize;
+        let mut pages_in = Vec::with_capacity(page_cnt);
+        for _ in 0..page_cnt {
+            let page_idx = read_u32(&mut r)? as usize;
+            let page = read_u32_vec(&mut r, page_len, &mut scratch)?;
+            pages_in.push((page_idx, page));
+        }
+        let over_cnt = read_u32(&mut r)? as usize;
+        let mut overflow = FxHashMap::with_capacity_and_hasher(over_cnt, Default::default());
+        for _ in 0..over_cnt {
             let frn = read_u64(&mut r)?;
             let eid = read_u32(&mut r)?;
-            tbl.insert(frn, eid);
+            overflow.insert(frn, eid);
         }
-        frn_maps.push(tbl);
+        frn_maps.push(FrnTable::from_paged_parts(max_page, pages_in, overflow));
     }
 
     let ext_hl_cnt = read_u32(&mut r)? as usize;

@@ -44,7 +44,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "installservice"; Description: "Install & start Anything Windows Service (required for instant raw NTFS indexing)"; GroupDescription: "Background Indexing Service:"
+Name: "installservice"; Description: "Register Anything on-demand Windows Service (instant NTFS MFT indexing without UAC prompts; stops when closed)"; GroupDescription: "Background Indexing Service:"
 
 [InstallDelete]
 Type: filesandordirs; Name: "{autoprograms}\Anything"

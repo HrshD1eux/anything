@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Vec2};
 
@@ -161,20 +162,20 @@ fn register_first(
     }
 }
 
+static FONT_STATE: Mutex<Option<FontDefinitions>> = Mutex::new(None);
+static CJK_LOADED: AtomicBool = AtomicBool::new(false);
+static INDIC_LOADED: AtomicBool = AtomicBool::new(false);
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
+    // Load only compact core/Latin/Arabic/Persian fonts (~2.2 MB on Windows) so startup RAM stays tiny;
+    // heavy CJK/Indic font collections (~45 MB) load lazily on demand only when needed.
     #[cfg(windows)]
     {
         register_font(&mut fonts, "segoe", r"C:\Windows\Fonts\segoeui.ttf", true, true, false);
         register_font(&mut fonts, "arabic_tahoma", r"C:\Windows\Fonts\tahoma.ttf", true, false, true);
-        register_font(&mut fonts, "arabic_arial", r"C:\Windows\Fonts\arial.ttf", true, false, true);
-        register_font(&mut fonts, "cjk_zh", r"C:\Windows\Fonts\msyh.ttc", true, false, true);
-        register_font(&mut fonts, "cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", true, false, false);
-        register_font(&mut fonts, "cjk_ko", r"C:\Windows\Fonts\malgun.ttf", true, false, false);
-        register_font(&mut fonts, "indic", r"C:\Windows\Fonts\Nirmala.ttf", true, false, false);
         register_font(&mut fonts, "consolas", r"C:\Windows\Fonts\consola.ttf", false, true, true);
-        // Ensure `consolas` remains at index 0 of Monospace while Arabic/Persian/CJK act as fallbacks.
         if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
             if let Some(pos) = mono.iter().position(|n| n == "consolas") {
                 let c = mono.remove(pos);
@@ -198,7 +199,6 @@ pub fn install_fonts(ctx: &egui::Context) {
             true,
         );
         register_font(&mut fonts, "arabic_geeza", "/System/Library/Fonts/GeezaPro.ttc", true, false, true);
-        register_font(&mut fonts, "cjk_zh", "/System/Library/Fonts/PingFang.ttc", true, false, true);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -240,8 +240,53 @@ pub fn install_fonts(ctx: &egui::Context) {
             false,
             true,
         );
-        register_first(
-            &mut fonts,
+    }
+
+    *FONT_STATE.lock().unwrap() = Some(fonts.clone());
+    ctx.set_fonts(fonts);
+}
+
+#[inline]
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3130}'..='\u{318F}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+#[inline]
+fn is_indic_char(ch: char) -> bool {
+    matches!(ch, '\u{0900}'..='\u{0DFF}')
+}
+
+fn load_cjk_fonts(ctx: &egui::Context) {
+    if CJK_LOADED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut guard = FONT_STATE.lock().unwrap();
+    let Some(fonts) = guard.as_mut() else {
+        return;
+    };
+    let mut added = false;
+    #[cfg(windows)]
+    {
+        added |= register_font(fonts, "cjk_zh", r"C:\Windows\Fonts\msyh.ttc", true, false, true);
+        added |= register_font(fonts, "cjk_ja", r"C:\Windows\Fonts\YuGothR.ttc", true, false, false);
+        added |= register_font(fonts, "cjk_ko", r"C:\Windows\Fonts\malgun.ttf", true, false, false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        added |= register_font(fonts, "cjk_zh", "/System/Library/Fonts/PingFang.ttc", true, false, true);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        added |= register_first_ret(
+            fonts,
             "noto_cjk",
             &[
                 "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -252,8 +297,71 @@ pub fn install_fonts(ctx: &egui::Context) {
             true,
         );
     }
+    if added {
+        ctx.set_fonts(fonts.clone());
+    }
+}
 
-    ctx.set_fonts(fonts);
+#[cfg(all(unix, not(target_os = "macos")))]
+fn register_first_ret(
+    fonts: &mut FontDefinitions,
+    name: &str,
+    paths: &[&str],
+    proportional: bool,
+    make_primary: bool,
+    monospace: bool,
+) -> bool {
+    for path in paths {
+        if register_font(fonts, name, path, proportional, make_primary, monospace) {
+            return true;
+        }
+    }
+    false
+}
+
+fn load_indic_fonts(ctx: &egui::Context) {
+    if INDIC_LOADED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut guard = FONT_STATE.lock().unwrap();
+    let Some(fonts) = guard.as_mut() else {
+        return;
+    };
+    #[cfg(windows)]
+    let added = register_font(fonts, "indic", r"C:\Windows\Fonts\Nirmala.ttf", true, false, false);
+    #[cfg(not(windows))]
+    let added = false;
+    if added {
+        ctx.set_fonts(fonts.clone());
+    }
+}
+
+/// Lazily loads heavy system CJK/Indic font packs only when non-ASCII glyphs are actually displayed.
+#[inline]
+pub fn ensure_script_fonts_for_text(ctx: &egui::Context, text: &str) {
+    if text.is_ascii() {
+        return;
+    }
+    if CJK_LOADED.load(Ordering::Relaxed) && INDIC_LOADED.load(Ordering::Relaxed) {
+        return;
+    }
+    let need_cjk = !CJK_LOADED.load(Ordering::Relaxed) && text.chars().any(is_cjk_char);
+    let need_indic = !INDIC_LOADED.load(Ordering::Relaxed) && text.chars().any(is_indic_char);
+    if need_cjk {
+        load_cjk_fonts(ctx);
+    }
+    if need_indic {
+        load_indic_fonts(ctx);
+    }
+}
+
+pub fn ensure_script_fonts_for_locale(ctx: &egui::Context, code: &str) {
+    let lc = code.to_ascii_lowercase();
+    if lc.starts_with("zh") || lc.starts_with("ja") || lc.starts_with("ko") {
+        load_cjk_fonts(ctx);
+    } else if lc.starts_with("hi") {
+        load_indic_fonts(ctx);
+    }
 }
 
 /// Hot-swaps the active `egui::Visuals` palette at runtime with zero restart required.

@@ -2802,13 +2802,13 @@ mod tests {
         assert_eq!(inc_totals.total_bytes, exact_totals.total_bytes);
         for check_dir in [root, d1, d2] {
             assert_eq!(
-                inc_totals.folder_sizes[check_dir as usize],
-                exact_totals.folder_sizes[check_dir as usize],
+                inc_totals.folder_size(check_dir),
+                exact_totals.folder_size(check_dir),
                 "size mismatch on dir {check_dir}"
             );
             assert_eq!(
-                inc_totals.item_counts[check_dir as usize],
-                exact_totals.item_counts[check_dir as usize],
+                inc_totals.item_count(check_dir),
+                exact_totals.item_count(check_dir),
                 "item count mismatch on dir {check_dir}"
             );
         }

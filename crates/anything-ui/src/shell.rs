@@ -21,6 +21,11 @@ mod imp {
         RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
     };
+    use windows::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, StartServiceW,
+        SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
+        SERVICE_START_PENDING, SERVICE_STATUS,
+    };
     use windows::Win32::UI::Shell::{
         ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHDoDragDrop, SHFileOperationW,
         SetCurrentProcessExplicitAppUserModelID, ShellExecuteExW, ShellExecuteW, DROPFILES,
@@ -277,6 +282,39 @@ mod imp {
         }
     }
 
+    /// Starts the installed `AnythingService` without UAC prompts when Interactive Users have
+    /// `SERVICE_START` permission (configured by `anything-service --install`).
+    pub fn start_installed_service_if_needed() -> bool {
+        unsafe {
+            let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else {
+                return false;
+            };
+            let svc_name = to_wide("AnythingService");
+            let started = if let Ok(svc) = OpenServiceW(
+                scm,
+                PCWSTR(svc_name.as_ptr()),
+                SERVICE_QUERY_STATUS | SERVICE_START,
+            ) {
+                let mut status = SERVICE_STATUS::default();
+                let mut ok = false;
+                if QueryServiceStatus(svc, &mut status).is_ok()
+                    && (status.dwCurrentState == SERVICE_RUNNING
+                        || status.dwCurrentState == SERVICE_START_PENDING)
+                {
+                    ok = true;
+                } else if StartServiceW(svc, None).is_ok() {
+                    ok = true;
+                }
+                let _ = CloseServiceHandle(svc);
+                ok
+            } else {
+                false
+            };
+            let _ = CloseServiceHandle(scm);
+            started
+        }
+    }
+
     const CTX_KEY_DIR: &str = r"Software\Classes\Directory\shell\SearchWithAnything";
     const CTX_KEY_BG: &str = r"Software\Classes\Directory\Background\shell\SearchWithAnything";
 
@@ -478,6 +516,10 @@ mod imp {
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn start_installed_service_if_needed() -> bool {
+        launch_elevated_service("--console").is_ok()
     }
 
     pub fn is_explorer_menu_enabled() -> bool {

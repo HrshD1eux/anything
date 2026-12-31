@@ -5,7 +5,7 @@ use anything_query::{
 };
 
 pub const PIPE_NAME: &str = r"\\.\pipe\anything";
-pub const IPC_PROTOCOL_VERSION: u32 = 6;
+pub const IPC_PROTOCOL_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IpcSearchModes {
@@ -180,6 +180,8 @@ pub enum IpcRequest {
         enabled: bool,
         bind_addr: String,
     },
+    TrimMemory,
+    Shutdown,
     Status,
     Ping,
 }
@@ -331,6 +333,8 @@ pub enum IpcResponse {
         bind_addr: String,
         running: bool,
     },
+    MemoryTrimmed,
+    ShuttingDown,
     Pong,
     Error(String),
 }

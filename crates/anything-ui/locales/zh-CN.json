@@ -177,6 +177,7 @@
   "options.theme_label": "主题:",
   "options.language_label": "语言:",
   "options.always_on_top": "窗口置顶",
+  "options.stop_service_on_close": "关闭 Anything 时停止索引服务（关闭后 0 MB 占用）",
   "options.hotkey_label": "全局呼出快捷键:",
   "options.hotkey_ok": "已注册",
   "options.hotkey_conflict": "已被其他程序占用",

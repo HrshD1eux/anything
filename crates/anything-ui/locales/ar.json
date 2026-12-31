@@ -177,6 +177,7 @@
   "options.theme_label": "السمة:",
   "options.language_label": "اللغة:",
   "options.always_on_top": "في المقدمة دائماً",
+  "options.stop_service_on_close": "إيقاف خدمة الفهرسة عند إغلاق Anything (0 ميغابايت عند الإغلاق)",
   "options.hotkey_label": "الاختصار العام:",
   "options.hotkey_ok": "مسجل",
   "options.hotkey_conflict": "مستخدم من تطبيق آخر",

@@ -17,6 +17,7 @@ mod tray;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,8 +25,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 use anything_core::{
-    format_size, format_size_with_unit, format_unix_secs, SearchIndex, SizeDisplayUnit,
-    FLAG_HIDDEN, FLAG_SYSTEM,
+    format_size, format_size_with_unit, format_unix_secs, trim_current_process_working_set,
+    SearchIndex, SizeDisplayUnit, FLAG_HIDDEN, FLAG_SYSTEM,
 };
 use anything_ipc::{
     connect_and_send, IpcDiskUsageEntry, IpcDupeMode, IpcDuplicateGroup, IpcExportFormat,
@@ -51,8 +52,11 @@ use crate::icons::{
     app_icon_data, paint_search_icon, paint_sort_chevron, paint_status_dot, paint_typed_entry_icon,
 };
 use crate::preview::{ItemPreview, PreviewWorker};
-use crate::theme::{apply_theme, install_fonts, ThemePalette};
-use crate::tray::{acquire_single_instance, TrayEvent, TrayHost};
+use crate::theme::{
+    apply_theme, ensure_script_fonts_for_locale, ensure_script_fonts_for_text, install_fonts,
+    ThemePalette,
+};
+use crate::tray::{acquire_single_instance, active_ui_instances, TrayEvent, TrayHost};
 
 pub const APP_ID: &str = "com.hrshd1eux.anything";
 const PAGE_WINDOW: usize = 300;
@@ -188,6 +192,7 @@ enum WorkerReq {
     },
     OpenFileList(String),
     CloseFileList,
+    TrimDaemon,
 }
 
 enum WorkerResp {
@@ -255,6 +260,7 @@ enum WorkerResp {
         entries: usize,
         error: Option<String>,
     },
+    ServiceWoke,
 }
 
 struct DaemonStatusInfo {
@@ -419,6 +425,11 @@ pub(crate) struct SearchApp {
     pub(crate) preview_worker: PreviewWorker,
     pub(crate) tray_host: TrayHost,
     pub(crate) window_visible: bool,
+    pub(crate) ui_active: Arc<AtomicBool>,
+    pub(crate) poller_thread: Option<std::thread::Thread>,
+    pub(crate) last_ui_activity: Instant,
+    pub(crate) idle_trimmed: bool,
+    pub(crate) shutdown_sent: bool,
     pub(crate) applied_initial_topmost: bool,
     pub(crate) rev_rx: Receiver<(u64, bool)>,
     pub(crate) last_seen_revision: u64,
@@ -449,6 +460,7 @@ impl SearchApp {
             config.theme = t;
         }
         install_fonts(&cc.egui_ctx);
+        ensure_script_fonts_for_locale(&cc.egui_ctx, &config.language);
         let pal = apply_theme(&cc.egui_ctx, config.theme);
         let locale = Arc::new(LocaleCatalog::load(&config.language));
         let available_locales = LocaleCatalog::discover_available();
@@ -459,20 +471,49 @@ impl SearchApp {
         let (rev_tx, rev_rx) = mpsc::channel::<(u64, bool)>();
         let ctx_clone = cc.egui_ctx.clone();
         let ctx_rev = cc.egui_ctx.clone();
+        let ui_active = Arc::new(AtomicBool::new(true));
+        let poller_active = Arc::clone(&ui_active);
 
+        let worker_res_tx = res_tx.clone();
         std::thread::Builder::new()
             .name("anything-query-worker".into())
-            .spawn(move || worker_loop(req_rx, res_tx, ctx_clone, local_index))
+            .spawn(move || worker_loop(req_rx, worker_res_tx, ctx_clone, local_index))
             .expect("spawn query worker");
 
-        if !is_standalone_walk {
+        let poller_thread = if !is_standalone_walk {
+            let wake_tx = res_tx.clone();
+            let wake_ctx = cc.egui_ctx.clone();
             std::thread::Builder::new()
+                .name("anything-service-waker".into())
+                .spawn(move || {
+                    if connect_and_send(&IpcRequest::Ping).is_err()
+                        && shell::start_installed_service_if_needed()
+                    {
+                        for _ in 0..40 {
+                            std::thread::sleep(Duration::from_millis(120));
+                            if connect_and_send(&IpcRequest::Ping).is_ok() {
+                                let _ = wake_tx.send(WorkerResp::ServiceWoke);
+                                wake_ctx.request_repaint();
+                                break;
+                            }
+                        }
+                    }
+                })
+                .ok();
+
+            let jh = std::thread::Builder::new()
                 .name("anything-rev-poller".into())
                 .spawn(move || {
                     let mut last_rev = 0u64;
                     let mut was_online = false;
                     loop {
+                        while !poller_active.load(Ordering::Relaxed) {
+                            std::thread::park_timeout(Duration::from_secs(60));
+                        }
                         std::thread::sleep(Duration::from_millis(5000));
+                        if !poller_active.load(Ordering::Relaxed) {
+                            continue;
+                        }
                         match connect_and_send(&IpcRequest::Status) {
                             Ok(IpcResponse::Status { revision, .. }) => {
                                 if !was_online || (revision != 0 && revision != last_rev) {
@@ -491,7 +532,10 @@ impl SearchApp {
                     }
                 })
                 .expect("spawn revision poller");
-        }
+            Some(jh.thread().clone())
+        } else {
+            None
+        };
 
         let preview_worker = PreviewWorker::spawn(cc.egui_ctx.clone());
         let tray_host = TrayHost::spawn(cc.egui_ctx.clone(), config.hotkey);
@@ -584,6 +628,11 @@ impl SearchApp {
             preview_worker,
             tray_host,
             window_visible: true,
+            ui_active,
+            poller_thread,
+            last_ui_activity: Instant::now(),
+            idle_trimmed: false,
+            shutdown_sent: false,
             applied_initial_topmost: false,
             rev_rx,
             last_seen_revision: 0,
@@ -982,10 +1031,14 @@ impl SearchApp {
         self.dispatch_fetch(self.cached_offset);
     }
 
-    fn drain_results(&mut self) {
+    fn drain_results(&mut self, ctx: &egui::Context) {
+        ensure_script_fonts_for_text(ctx, &self.query);
         if let Some(prev) = self.preview_worker.try_recv_latest() {
             if let Some(expected_path) = self.selected_full_path() {
                 if prev.full_path == expected_path {
+                    if let Some(txt) = &prev.text_snippet {
+                        ensure_script_fonts_for_text(ctx, txt);
+                    }
                     self.preview_cache = Some(prev);
                 }
             }
@@ -1059,6 +1112,10 @@ impl SearchApp {
                     self.elapsed_us = elapsed_us;
                     self.indexing = indexing;
                     self.cached_offset = offset;
+                    for r in &rows {
+                        ensure_script_fonts_for_text(ctx, &r.name);
+                        ensure_script_fonts_for_text(ctx, &r.parent_path);
+                    }
                     self.cached_rows = rows;
 
                     let display_cap = self.total_hits.min(MAX_DISPLAY_HITS);
@@ -1092,6 +1149,9 @@ impl SearchApp {
                         self.disk_usage.parent_entry_id = parent_entry_id;
                         self.disk_usage.total_size = total_size;
                         self.disk_usage.elapsed_us = elapsed_us;
+                        for it in &items {
+                            ensure_script_fonts_for_text(ctx, &it.name);
+                        }
                         self.disk_usage.items = Arc::new(items);
                     }
                 }
@@ -1105,6 +1165,11 @@ impl SearchApp {
                     self.duplicates.loading = false;
                     self.duplicates.error = error;
                     if self.duplicates.error.is_none() {
+                        for g in &groups {
+                            for it in &g.items {
+                                ensure_script_fonts_for_text(ctx, &it.name);
+                            }
+                        }
                         self.duplicates.total_groups = total_groups;
                         self.duplicates.total_wasted_bytes = total_wasted_bytes;
                         self.duplicates.elapsed_us = elapsed_us;
@@ -1242,6 +1307,15 @@ impl SearchApp {
                         );
                         self.select_single_row(Some(0));
                         self.dispatch_fetch(0);
+                    }
+                }
+                WorkerResp::ServiceWoke => {
+                    match self.view {
+                        AppView::Search => self.dispatch_fetch(self.cached_offset),
+                        AppView::DiskUsage => {
+                            self.dispatch_disk_usage(self.disk_usage.current_entry_id)
+                        }
+                        AppView::Duplicates => self.dispatch_duplicates(),
                     }
                 }
             }
@@ -3898,6 +3972,48 @@ impl SearchApp {
     }
 }
 
+impl SearchApp {
+    fn perform_idle_trim(&mut self, hidden_or_min: bool) {
+        if self.idle_trimmed {
+            return;
+        }
+        self.idle_trimmed = true;
+        self.preview_cache = None;
+        if self.view != AppView::DiskUsage {
+            self.disk_usage.items = Arc::new(Vec::new());
+        }
+        if self.view != AppView::Duplicates {
+            self.duplicates.groups = Arc::new(Vec::new());
+        }
+        if hidden_or_min {
+            self.cached_rows.shrink_to_fit();
+        }
+        if !self.is_standalone_walk {
+            let _ = self.req_tx.send(WorkerReq::TrimDaemon);
+        }
+        trim_current_process_working_set();
+    }
+
+    fn wake_from_idle(&mut self) {
+        self.idle_trimmed = false;
+        self.last_ui_activity = Instant::now();
+        self.ui_active.store(true, Ordering::Relaxed);
+        if let Some(t) = &self.poller_thread {
+            t.unpark();
+        }
+    }
+
+    fn shutdown_service_on_exit(&mut self) {
+        if self.shutdown_sent || self.is_standalone_walk || !self.config.stop_service_on_close {
+            return;
+        }
+        if active_ui_instances() <= 1 {
+            self.shutdown_sent = true;
+            let _ = connect_and_send(&IpcRequest::Shutdown);
+        }
+    }
+}
+
 impl eframe::App for SearchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.applied_initial_topmost {
@@ -3909,32 +4025,64 @@ impl eframe::App for SearchApp {
             }
         }
 
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.shutdown_service_on_exit();
+        }
+
         for ev in self.tray_host.poll_events() {
             match ev {
                 TrayEvent::ToggleVisible => {
                     self.window_visible = !self.window_visible;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(!self.window_visible));
                     if self.window_visible {
+                        self.wake_from_idle();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                         self.focus_search = true;
                         if self.view == AppView::Search {
                             self.dispatch_fetch(self.cached_offset);
                         }
+                    } else {
+                        self.ui_active.store(false, Ordering::Relaxed);
+                        self.perform_idle_trim(true);
                     }
                 }
                 TrayEvent::Show => {
                     self.window_visible = true;
+                    self.wake_from_idle();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.focus_search = true;
+                    if self.view == AppView::Search && self.cached_rows.is_empty() {
+                        self.dispatch_fetch(self.cached_offset);
+                    }
                 }
                 TrayEvent::Exit => {
+                    self.shutdown_service_on_exit();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
 
-        self.drain_results();
+        let os_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if os_minimized {
+            self.ui_active.store(false, Ordering::Relaxed);
+            self.perform_idle_trim(true);
+            return;
+        } else if !self.window_visible {
+            // Minimized via Alt+Space tray toggle
+            return;
+        }
+
+        let has_user_input = ctx.input(|i| {
+            !i.events.is_empty() || i.pointer.any_pressed() || i.pointer.is_moving()
+        });
+        if has_user_input {
+            self.wake_from_idle();
+        } else if !self.idle_trimmed && self.last_ui_activity.elapsed() >= Duration::from_secs(15) {
+            self.perform_idle_trim(false);
+        }
+
+        self.drain_results(ctx);
         self.handle_shortcuts(ctx);
         self.search_menu_open = false;
 
@@ -3952,6 +4100,10 @@ impl eframe::App for SearchApp {
             });
 
         self.render_dialogs(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown_service_on_exit();
     }
 }
 
@@ -4814,6 +4966,10 @@ fn worker_loop(
                     entries: 0,
                     error: None,
                 }
+            }
+            WorkerReq::TrimDaemon => {
+                let _ = connect_and_send(&IpcRequest::TrimMemory);
+                continue;
             }
         };
 

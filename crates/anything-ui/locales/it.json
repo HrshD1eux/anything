@@ -177,6 +177,7 @@
   "options.theme_label": "Tema:",
   "options.language_label": "Lingua:",
   "options.always_on_top": "Sempre in primo piano",
+  "options.stop_service_on_close": "Arresta il servizio di indicizzazione alla chiusura di Anything (0 MB da chiuso)",
   "options.hotkey_label": "Tasto rapido globale:",
   "options.hotkey_ok": "Registrato",
   "options.hotkey_conflict": "In uso da un'altra app",

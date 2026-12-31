@@ -177,6 +177,7 @@
   "options.theme_label": "테마:",
   "options.language_label": "언어:",
   "options.always_on_top": "항상 위에",
+  "options.stop_service_on_close": "Anything 종료 시 인덱싱 서비스 중지 (종료 시 0 MB)",
   "options.hotkey_label": "전역 단축키:",
   "options.hotkey_ok": "등록됨",
   "options.hotkey_conflict": "다른 앱에서 사용 중",

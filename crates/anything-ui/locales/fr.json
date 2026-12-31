@@ -177,6 +177,7 @@
   "options.theme_label": "Thème :",
   "options.language_label": "Langue :",
   "options.always_on_top": "Toujours au premier plan",
+  "options.stop_service_on_close": "Arrêter le service d'indexation à la fermeture d'Anything (0 Mo fermé)",
   "options.hotkey_label": "Raccourci global :",
   "options.hotkey_ok": "Enregistré",
   "options.hotkey_conflict": "Utilisé par une autre application",

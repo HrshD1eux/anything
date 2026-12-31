@@ -120,6 +120,120 @@ pub fn parse_usn_record(buf: &[u8]) -> Option<ParsedUsnRecord> {
     })
 }
 
+/// Drains all USN Change Journal deltas recorded since `saved.next_usn` up to the live head
+/// for `volume_id`. Returns `Ok(true)` if caught up incrementally, or `Ok(false)` if the journal
+/// wrapped/changed ID and that single volume requires a fresh `$MFT` rescan.
+pub fn catchup_usn_since_snapshot(
+    index: &Arc<RwLock<SearchIndex>>,
+    vol: &NtfsVolumeHandle,
+    volume_id: u16,
+) -> bool {
+    let (saved_jid, mut next_usn, root_label, dev_path) = {
+        let idx = index.read();
+        let Some(v) = idx.volumes.get(volume_id as usize) else {
+            return false;
+        };
+        (
+            v.journal_id,
+            v.next_usn,
+            v.root_label.clone(),
+            vol.device_path.clone(),
+        )
+    };
+    if saved_jid == 0 {
+        return false;
+    }
+
+    let wide = to_wide(&dev_path);
+    let Ok(handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_READ_ACCESS,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }) else {
+        return false;
+    };
+
+    let Some((live_jid, live_next_usn)) = crate::volume::query_usn_journal(handle) else {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return false;
+    };
+    if live_jid != saved_jid || next_usn > live_next_usn {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return false;
+    }
+
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut batches = 0usize;
+    let mut caught_up = true;
+    while next_usn < live_next_usn && batches < 4096 {
+        let read_data = READ_USN_JOURNAL_DATA_V0 {
+            StartUsn: next_usn,
+            ReasonMask: USN_REASON_FILE_CREATE
+                | USN_REASON_FILE_DELETE
+                | USN_REASON_RENAME_OLD_NAME
+                | USN_REASON_RENAME_NEW_NAME
+                | USN_REASON_HARD_LINK_CHANGE
+                | USN_REASON_DATA_EXTEND
+                | USN_REASON_DATA_OVERWRITE
+                | USN_REASON_DATA_TRUNCATION
+                | USN_REASON_BASIC_INFO_CHANGE
+                | USN_REASON_CLOSE,
+            ReturnOnlyOnClose: 0,
+            Timeout: 0,
+            BytesToWaitFor: 0,
+            UsnJournalID: live_jid,
+        };
+        let mut bytes_ret = 0u32;
+        let res = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_READ_USN_JOURNAL,
+                Some(&read_data as *const _ as *const _),
+                std::mem::size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                Some(buf.as_mut_ptr() as *mut _),
+                buf.len() as u32,
+                Some(&mut bytes_ret),
+                None,
+            )
+        };
+        if res.is_err() {
+            let code = unsafe { GetLastError() }.0;
+            if code == ERROR_JOURNAL_ENTRY_DELETED || code == ERROR_JOURNAL_NOT_ACTIVE {
+                caught_up = false;
+            }
+            break;
+        }
+        if bytes_ret <= 8 {
+            break;
+        }
+        let new_next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
+        apply_usn_batch(index, volume_id, &buf[8..bytes_ret as usize], new_next_usn);
+        if new_next_usn <= next_usn {
+            break;
+        }
+        next_usn = new_next_usn;
+        batches += 1;
+    }
+
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if caught_up {
+        info!(volume = %root_label, batches, "caught up USN journal from snapshot");
+    }
+    caught_up
+}
+
 /// Spawns a background thread tailing the NTFS USN Change Journal for `vol`.
 pub fn spawn_usn_watcher(
     index: Arc<RwLock<SearchIndex>>,

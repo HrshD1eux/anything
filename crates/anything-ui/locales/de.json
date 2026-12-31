@@ -177,6 +177,7 @@
   "options.theme_label": "Design:",
   "options.language_label": "Sprache:",
   "options.always_on_top": "Immer im Vordergrund",
+  "options.stop_service_on_close": "Indizierungsdienst beim Schließen von Anything beenden (0 MB im Ruhestand)",
   "options.hotkey_label": "Globaler Hotkey:",
   "options.hotkey_ok": "Registriert",
   "options.hotkey_conflict": "Bereits belegt",

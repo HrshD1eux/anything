@@ -47,6 +47,20 @@ impl SearchApp {
                     }
                 });
 
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.stop_service_on_close,
+                        loc.tr(
+                            "options.stop_service_on_close",
+                            "Stop indexing service when Anything closes (0 MB when closed)",
+                        ),
+                    )
+                    .changed()
+                {
+                    save_cfg = true;
+                }
+
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(loc.tr("options.language_label", "Language:"));
@@ -68,6 +82,7 @@ impl SearchApp {
                     if picked_lang != self.config.language {
                         self.config.language = picked_lang.clone();
                         self.locale = Arc::new(LocaleCatalog::load(&picked_lang));
+                        crate::theme::ensure_script_fonts_for_locale(ctx, &picked_lang);
                         save_cfg = true;
                     }
                     if ui.small_button(loc.tr("du.refresh", "Refresh")).clicked() {

@@ -177,6 +177,7 @@
   "options.theme_label": "Tema:",
   "options.language_label": "Bahasa:",
   "options.always_on_top": "Selalu di paling atas",
+  "options.stop_service_on_close": "Hentikan layanan pengindeksan saat Anything ditutup (0 MB saat ditutup)",
   "options.hotkey_label": "Pintasan global:",
   "options.hotkey_ok": "Terdaftar",
   "options.hotkey_conflict": "Dipakai aplikasi lain",

@@ -160,6 +160,36 @@ impl FrnTable {
             *eid += delta;
         }
     }
+
+    pub const fn page_len() -> usize {
+        Self::PAGE_SIZE
+    }
+
+    pub fn non_empty_pages(&self) -> impl Iterator<Item = (usize, &[u32])> + '_ {
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.len() == Self::PAGE_SIZE)
+            .map(|(i, p)| (i, p.as_slice()))
+    }
+
+    pub fn overflow_map(&self) -> &FxHashMap<u64, u32> {
+        &self.overflow
+    }
+
+    pub fn from_paged_parts(
+        max_page_len: usize,
+        pages_in: Vec<(usize, Vec<u32>)>,
+        overflow: FxHashMap<u64, u32>,
+    ) -> Self {
+        let mut pages = vec![Vec::new(); max_page_len];
+        for (idx, p) in pages_in {
+            if idx < pages.len() {
+                pages[idx] = p;
+            }
+        }
+        Self { pages, overflow }
+    }
 }
 
 pub type EntryFlags = u8;

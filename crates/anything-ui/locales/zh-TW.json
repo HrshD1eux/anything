@@ -177,6 +177,7 @@
   "options.theme_label": "佈景主題:",
   "options.language_label": "語言:",
   "options.always_on_top": "永遠在最上層",
+  "options.stop_service_on_close": "關閉 Anything 時停止索引服務（關閉後 0 MB 佔用）",
   "options.hotkey_label": "全域喚醒快速鍵:",
   "options.hotkey_ok": "已註冊",
   "options.hotkey_conflict": "正被其他應用程式使用",
