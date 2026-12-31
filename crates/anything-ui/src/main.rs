@@ -39,7 +39,7 @@ use anything_query::{
 use crate::batch_rename::{BatchRenameState, RenameCaseMode};
 use crate::bidi_shaper::{
     format_bidi_auto, format_bidi_highlighted, format_bidi_path, needs_bidi_shaping,
-    BaseDirection,
+    show_bidi_singleline_edit, BaseDirection,
 };
 use crate::config::{
     default_custom_filters, default_excludes, AppConfig, Bookmark, CustomFilter, ThemeKind,
@@ -1729,31 +1729,13 @@ impl SearchApp {
                         },
                     );
                     let clear = self.tr("header.clear", "Clear").to_owned();
-                    let bidi_query_preview = if !self.query.is_empty()
-                        && needs_bidi_shaping(&self.query)
-                    {
-                        Some(format_bidi_auto(&self.query).into_owned())
-                    } else {
-                        None
-                    };
                     let reserve = if self.query.is_empty() {
                         0.0
                     } else {
                         let font = egui::FontId::proportional(11.5);
-                        let clr_w = ui.fonts(|fonts| {
-                            fonts.layout_no_wrap(clear.clone(), font.clone(), p.text_muted).size().x
-                        });
-                        let preview_w = bidi_query_preview
-                            .as_deref()
-                            .map(|prev| {
-                                ui.fonts(|fonts| {
-                                    fonts.layout_no_wrap(prev.to_string(), font, p.text_secondary).size().x
-                                })
-                                .min(190.0)
-                                    + 18.0
-                            })
-                            .unwrap_or(0.0);
-                        clr_w + preview_w + ui.spacing().item_spacing.x
+                        ui.fonts(|fonts| {
+                            fonts.layout_no_wrap(clear.clone(), font, p.text_muted).size().x
+                        }) + ui.spacing().item_spacing.x
                     };
                     let edit_w = (ui.available_width() - reserve).max(60.0);
                     let search_hint = self
@@ -1762,13 +1744,15 @@ impl SearchApp {
                             "Search files (ext:rs, size:>10mb, content:\"TODO\", fuzzy:...)",
                         )
                         .to_string();
-                    let edit = egui::TextEdit::singleline(&mut self.query)
-                        .frame(false)
-                        .desired_width(edit_w)
-                        .hint_text(egui::RichText::new(search_hint).color(p.text_muted))
-                        .font(egui::FontId::proportional(14.0))
-                        .text_color(p.text_primary);
-                    let resp = ui.add(edit);
+                    let resp = show_bidi_singleline_edit(
+                        ui,
+                        &mut self.query,
+                        egui::FontId::proportional(14.0),
+                        p.text_primary,
+                        edit_w,
+                        false,
+                        Some(&search_hint),
+                    );
                     self.search_widget_id = Some(resp.id);
                     self.search_has_focus = resp.has_focus();
                     if self.blur_search {
@@ -1783,17 +1767,6 @@ impl SearchApp {
                         self.dispatch_fetch(0);
                     }
 
-                    if let Some(prev) = bidi_query_preview {
-                        ui.add_sized(
-                            [190.0_f32.min(ui.available_width().max(40.0)), 20.0],
-                            egui::Label::new(
-                                egui::RichText::new(prev)
-                                    .size(12.0)
-                                    .color(p.text_secondary),
-                            )
-                            .truncate(),
-                        );
-                    }
                     if !self.query.is_empty() {
                         let clr = ui.add(
                             egui::Button::new(
@@ -3366,9 +3339,15 @@ impl SearchApp {
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.new_exclude_draft)
-                                .desired_width(290.0),
+                        let body_font = egui::TextStyle::Body.resolve(ui.style());
+                        show_bidi_singleline_edit(
+                            ui,
+                            &mut self.new_exclude_draft,
+                            body_font,
+                            p.text_primary,
+                            290.0,
+                            true,
+                            None,
                         );
                         if ui.button(loc.tr("dialog.common.add", "Add")).clicked() {
                             let val = self.new_exclude_draft.trim().to_string();
@@ -3384,7 +3363,11 @@ impl SearchApp {
                         let mut remove_idx = None;
                         for (i, item) in self.config.excludes.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(item).monospace().size(12.0));
+                                ui.label(
+                                    egui::RichText::new(format_bidi_path(item).as_ref())
+                                        .monospace()
+                                        .size(12.0),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -3432,10 +3415,16 @@ impl SearchApp {
                         .color(p.text_secondary),
                     );
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.new_bookmark_name)
-                                .desired_width(280.0)
-                                .hint_text(loc.tr("dialog.bookmarks.name_hint", "Bookmark name")),
+                        let body_font = egui::TextStyle::Body.resolve(ui.style());
+                        let bm_hint = loc.tr("dialog.bookmarks.name_hint", "Bookmark name").to_owned();
+                        show_bidi_singleline_edit(
+                            ui,
+                            &mut self.new_bookmark_name,
+                            body_font,
+                            p.text_primary,
+                            280.0,
+                            true,
+                            Some(&bm_hint),
                         );
                         if ui
                             .button(loc.tr("dialog.bookmarks.save_current", "Save Current"))
@@ -3513,10 +3502,14 @@ impl SearchApp {
                             .size(12.0)
                             .color(p.text_secondary),
                     );
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut draft)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::FontId::proportional(13.5)),
+                    let resp = show_bidi_singleline_edit(
+                        ui,
+                        &mut draft,
+                        egui::FontId::proportional(13.5),
+                        p.text_primary,
+                        f32::INFINITY,
+                        true,
+                        None,
                     );
                     if self.rename_needs_focus {
                         resp.request_focus();
@@ -3660,21 +3653,33 @@ impl SearchApp {
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.new_filter_name)
-                                .desired_width(110.0)
-                                .hint_text(loc.tr(
-                                    "dialog.custom_filters.name_hint",
-                                    "Label (e.g. Excel)",
-                                )),
+                        let body_font = egui::TextStyle::Body.resolve(ui.style());
+                        let name_hint = loc
+                            .tr("dialog.custom_filters.name_hint", "Label (e.g. Excel)")
+                            .to_owned();
+                        let query_hint = loc
+                            .tr(
+                                "dialog.custom_filters.query_hint",
+                                "Query (e.g. ext:xls;xlsx;csv)",
+                            )
+                            .to_owned();
+                        show_bidi_singleline_edit(
+                            ui,
+                            &mut self.new_filter_name,
+                            body_font.clone(),
+                            p.text_primary,
+                            110.0,
+                            true,
+                            Some(&name_hint),
                         );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.new_filter_query)
-                                .desired_width(240.0)
-                                .hint_text(loc.tr(
-                                    "dialog.custom_filters.query_hint",
-                                    "Query (e.g. ext:xls;xlsx;csv)",
-                                )),
+                        show_bidi_singleline_edit(
+                            ui,
+                            &mut self.new_filter_query,
+                            body_font,
+                            p.text_primary,
+                            240.0,
+                            true,
+                            Some(&query_hint),
                         );
                         if ui.button(loc.tr("dialog.common.add", "Add")).clicked() {
                             let n = self.new_filter_name.trim().to_string();
@@ -3781,9 +3786,15 @@ impl SearchApp {
                         }
                     });
                     ui.add_space(6.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.export_path_draft)
-                            .desired_width(f32::INFINITY),
+                    let body_font = egui::TextStyle::Body.resolve(ui.style());
+                    show_bidi_singleline_edit(
+                        ui,
+                        &mut self.export_path_draft,
+                        body_font,
+                        p.text_primary,
+                        f32::INFINITY,
+                        true,
+                        None,
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -3836,13 +3847,21 @@ impl SearchApp {
                         .color(p.text_secondary),
                     );
                     ui.add_space(6.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.efu_path_draft)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(loc.tr(
-                                "dialog.efu.hint",
-                                r"Path to .efu file (e.g. C:\Users\...\anything-export.efu)",
-                            )),
+                    let body_font = egui::TextStyle::Body.resolve(ui.style());
+                    let efu_hint = loc
+                        .tr(
+                            "dialog.efu.hint",
+                            r"Path to .efu file (e.g. C:\Users\...\anything-export.efu)",
+                        )
+                        .to_owned();
+                    show_bidi_singleline_edit(
+                        ui,
+                        &mut self.efu_path_draft,
+                        body_font,
+                        p.text_primary,
+                        f32::INFINITY,
+                        true,
+                        Some(&efu_hint),
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {

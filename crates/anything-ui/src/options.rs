@@ -142,13 +142,18 @@ impl SearchApp {
                     );
                 } else {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.new_include_draft)
-                                .desired_width(350.0)
-                                .hint_text(loc.tr(
-                                    "options.includes.hint",
-                                    r"e.g. Z:\SharedDocs or D:\Archive",
-                                )),
+                        let body_font = egui::TextStyle::Body.resolve(ui.style());
+                        let inc_hint = loc
+                            .tr("options.includes.hint", r"e.g. Z:\SharedDocs or D:\Archive")
+                            .to_owned();
+                        crate::bidi_shaper::show_bidi_singleline_edit(
+                            ui,
+                            &mut self.new_include_draft,
+                            body_font,
+                            p.text_primary,
+                            350.0,
+                            true,
+                            Some(&inc_hint),
                         );
                         if ui
                             .button(loc.tr("options.includes.add", "Add Folder"))
@@ -333,13 +338,18 @@ impl SearchApp {
                     );
                 } else {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.new_content_root_draft)
-                                .desired_width(300.0)
-                                .hint_text(loc.tr(
-                                    "options.content.hint",
-                                    r"e.g. H:\Programming\Main Projects",
-                                )),
+                        let body_font = egui::TextStyle::Body.resolve(ui.style());
+                        let content_hint = loc
+                            .tr("options.content.hint", r"e.g. H:\Programming\Main Projects")
+                            .to_owned();
+                        crate::bidi_shaper::show_bidi_singleline_edit(
+                            ui,
+                            &mut self.new_content_root_draft,
+                            body_font,
+                            p.text_primary,
+                            300.0,
+                            true,
+                            Some(&content_hint),
                         );
                         if ui
                             .button(loc.tr("options.includes.add", "Add Folder"))

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::ops::Range;
+use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke};
 use unicode_bidi::{BidiInfo, Level};
 
 /// Paragraph base direction for visual BiDi layout in `egui`.
@@ -201,6 +202,8 @@ fn bidi_mirror(ch: char) -> char {
 struct ShapedChar {
     ch: char,
     highlighted: bool,
+    char_start: usize,
+    char_end: usize,
 }
 
 fn shape_with_spans(text: &str, spans: &[(u16, u16)]) -> Vec<ShapedChar> {
@@ -249,6 +252,8 @@ fn shape_with_spans(text: &str, spans: &[(u16, u16)]) -> Vec<ShapedChar> {
                 out.push(ShapedChar {
                     ch: shaped,
                     highlighted: is_hi(start..alef_end),
+                    char_start: i,
+                    char_end: i + 2,
                 });
                 i += 2;
                 continue;
@@ -281,11 +286,15 @@ fn shape_with_spans(text: &str, spans: &[(u16, u16)]) -> Vec<ShapedChar> {
             out.push(ShapedChar {
                 ch: shaped,
                 highlighted: is_hi(start..end),
+                char_start: i,
+                char_end: i + 1,
             });
         } else {
             out.push(ShapedChar {
                 ch,
                 highlighted: is_hi(start..end),
+                char_start: i,
+                char_end: i + 1,
             });
         }
         i += 1;
@@ -304,7 +313,7 @@ fn is_directional_isolate_or_mark(ch: char) -> bool {
 fn emit_visual_line(
     line_chars: &[ShapedChar],
     base_dir: BaseDirection,
-    emit: &mut impl FnMut(char, bool),
+    emit: &mut impl FnMut(char, bool, usize, usize, bool),
 ) {
     if line_chars.is_empty() {
         return;
@@ -326,7 +335,7 @@ fn emit_visual_line(
     let bidi = BidiInfo::new(&shaped_str, default_level);
     let Some(para) = bidi.paragraphs.first() else {
         for sc in line_chars {
-            emit(sc.ch, sc.highlighted);
+            emit(sc.ch, sc.highlighted, sc.char_start, sc.char_end, false);
         }
         return;
     };
@@ -353,7 +362,13 @@ fn emit_visual_line(
                 }
                 for sc in &slice[start..end] {
                     if !is_directional_isolate_or_mark(sc.ch) {
-                        emit(bidi_mirror(sc.ch), sc.highlighted);
+                        emit(
+                            bidi_mirror(sc.ch),
+                            sc.highlighted,
+                            sc.char_start,
+                            sc.char_end,
+                            true,
+                        );
                     }
                 }
                 end = start;
@@ -361,7 +376,7 @@ fn emit_visual_line(
         } else {
             for sc in slice {
                 if !is_directional_isolate_or_mark(sc.ch) {
-                    emit(sc.ch, sc.highlighted);
+                    emit(sc.ch, sc.highlighted, sc.char_start, sc.char_end, false);
                 }
             }
         }
@@ -378,13 +393,17 @@ pub fn format_bidi(text: &str, base_dir: BaseDirection) -> Cow<'_, str> {
     let mut line_start = 0usize;
     for (idx, sc) in shaped.iter().enumerate() {
         if sc.ch == '\n' {
-            emit_visual_line(&shaped[line_start..idx], base_dir, &mut |ch, _| out.push(ch));
+            emit_visual_line(&shaped[line_start..idx], base_dir, &mut |ch, _, _, _, _| {
+                out.push(ch)
+            });
             out.push('\n');
             line_start = idx + 1;
         }
     }
     if line_start < shaped.len() {
-        emit_visual_line(&shaped[line_start..], base_dir, &mut |ch, _| out.push(ch));
+        emit_visual_line(&shaped[line_start..], base_dir, &mut |ch, _, _, _, _| {
+            out.push(ch)
+        });
     }
     Cow::Owned(out)
 }
@@ -409,7 +428,7 @@ pub fn format_bidi_highlighted(
 ) -> Vec<(String, bool)> {
     let shaped = shape_with_spans(text, spans);
     let mut segments: Vec<(String, bool)> = Vec::new();
-    let mut push_char = |ch: char, hi: bool| {
+    let mut push_char = |ch: char, hi: bool, _: usize, _: usize, _: bool| {
         if let Some((last_txt, last_hi)) = segments.last_mut() {
             if *last_hi == hi {
                 last_txt.push(ch);
@@ -425,7 +444,7 @@ pub fn format_bidi_highlighted(
     for (idx, sc) in shaped.iter().enumerate() {
         if sc.ch == '\n' {
             emit_visual_line(&shaped[line_start..idx], base_dir, &mut push_char);
-            push_char('\n', false);
+            push_char('\n', false, 0, 0, false);
             line_start = idx + 1;
         }
     }
@@ -433,6 +452,301 @@ pub fn format_bidi_highlighted(
         emit_visual_line(&shaped[line_start..], base_dir, &mut push_char);
     }
     segments
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisualCharSpan {
+    pub char_start: usize,
+    pub char_end: usize,
+    pub is_rtl: bool,
+}
+
+/// Shapes and reorders `text`, returning the visual string and per-glyph logical char index mappings.
+pub fn format_bidi_mapped(text: &str, base_dir: BaseDirection) -> (String, Vec<VisualCharSpan>) {
+    let shaped = shape_with_spans(text, &[]);
+    let mut vis = String::with_capacity(text.len() + 8);
+    let mut map = Vec::with_capacity(shaped.len());
+    let mut line_start = 0usize;
+    for (idx, sc) in shaped.iter().enumerate() {
+        if sc.ch == '\n' {
+            emit_visual_line(
+                &shaped[line_start..idx],
+                base_dir,
+                &mut |ch, _, cs, ce, rtl| {
+                    vis.push(ch);
+                    map.push(VisualCharSpan {
+                        char_start: cs,
+                        char_end: ce,
+                        is_rtl: rtl,
+                    });
+                },
+            );
+            vis.push('\n');
+            map.push(VisualCharSpan {
+                char_start: sc.char_start,
+                char_end: sc.char_end,
+                is_rtl: false,
+            });
+            line_start = idx + 1;
+        }
+    }
+    if line_start < shaped.len() {
+        emit_visual_line(&shaped[line_start..], base_dir, &mut |ch, _, cs, ce, rtl| {
+            vis.push(ch);
+            map.push(VisualCharSpan {
+                char_start: cs,
+                char_end: ce,
+                is_rtl: rtl,
+            });
+        });
+    }
+    (vis, map)
+}
+
+#[inline]
+fn glyph_start_x(pos_x: f32, max_x: f32, is_rtl: bool) -> f32 {
+    if is_rtl { max_x } else { pos_x }
+}
+
+#[inline]
+fn glyph_end_x(pos_x: f32, max_x: f32, is_rtl: bool) -> f32 {
+    if is_rtl { pos_x } else { max_x }
+}
+
+fn boundary_to_visual_x_from_bounds(
+    boundary: usize,
+    total_chars: usize,
+    bounds: &[(f32, f32)],
+    map: &[VisualCharSpan],
+    total_w: f32,
+) -> f32 {
+    if bounds.is_empty() || map.is_empty() {
+        return 0.0;
+    }
+    let b = boundary.min(total_chars);
+    for (&(gx0, gx1), m) in bounds.iter().zip(map.iter()) {
+        if m.char_start <= b && b < m.char_end {
+            let span = (m.char_end - m.char_start).max(1) as f32;
+            let t = (b - m.char_start) as f32 / span;
+            return if m.is_rtl {
+                gx1 - t * (gx1 - gx0)
+            } else {
+                gx0 + t * (gx1 - gx0)
+            };
+        }
+    }
+    for (&(gx0, gx1), m) in bounds.iter().zip(map.iter()) {
+        if m.char_end == b {
+            return glyph_end_x(gx0, gx1, m.is_rtl);
+        }
+    }
+    // Boundary lies immediately on a dropped character (e.g., ZWNJ/ZWJ): snap to nearest neighbor.
+    let mut best_after: Option<(usize, f32)> = None;
+    let mut best_before: Option<(usize, f32)> = None;
+    for (&(gx0, gx1), m) in bounds.iter().zip(map.iter()) {
+        if m.char_start > b {
+            let dist = m.char_start - b;
+            if best_after.is_none_or(|(d, _)| dist < d) {
+                best_after = Some((dist, glyph_start_x(gx0, gx1, m.is_rtl)));
+            }
+        }
+        if m.char_end < b {
+            let dist = b - m.char_end;
+            if best_before.is_none_or(|(d, _)| dist < d) {
+                best_before = Some((dist, glyph_end_x(gx0, gx1, m.is_rtl)));
+            }
+        }
+    }
+    best_after
+        .or(best_before)
+        .map(|(_, x)| x)
+        .unwrap_or(total_w)
+}
+
+fn visual_x_to_boundary_from_bounds(
+    rel_x: f32,
+    bounds: &[(f32, f32)],
+    map: &[VisualCharSpan],
+) -> usize {
+    if bounds.is_empty() || map.is_empty() {
+        return 0;
+    }
+    if rel_x <= bounds[0].0 {
+        return if map[0].is_rtl {
+            map[0].char_end
+        } else {
+            map[0].char_start
+        };
+    }
+    let last_idx = bounds.len().min(map.len()) - 1;
+    if rel_x >= bounds[last_idx].1 {
+        return if map[last_idx].is_rtl {
+            map[last_idx].char_start
+        } else {
+            map[last_idx].char_end
+        };
+    }
+    for (&(gx0, gx1), m) in bounds.iter().zip(map.iter()) {
+        if rel_x >= gx0 && rel_x <= gx1 {
+            let mid = 0.5 * (gx0 + gx1);
+            return if m.is_rtl {
+                if rel_x < mid { m.char_end } else { m.char_start }
+            } else if rel_x < mid {
+                m.char_start
+            } else {
+                m.char_end
+            };
+        }
+    }
+    0
+}
+
+/// Renders a single-line `egui::TextEdit` with in-place Arabic/Persian contextual shaping & BiDi display.
+pub fn show_bidi_singleline_edit(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    font_id: FontId,
+    text_color: Color32,
+    desired_width: f32,
+    frame: bool,
+    hint_text: Option<&str>,
+) -> egui::Response {
+    if !needs_bidi_shaping(text) {
+        let mut edit = egui::TextEdit::singleline(text)
+            .frame(frame)
+            .desired_width(desired_width)
+            .font(font_id)
+            .text_color(text_color);
+        if let Some(hint) = hint_text {
+            edit = edit.hint_text(egui::RichText::new(hint).color(ui.visuals().weak_text_color()));
+        }
+        return ui.add(edit);
+    }
+
+    let orig_sel_bg = ui.visuals().selection.bg_fill;
+    let orig_cursor_stroke = ui.visuals().text_cursor.stroke;
+    let mut edit = egui::TextEdit::singleline(text)
+        .frame(frame)
+        .desired_width(desired_width)
+        .font(font_id.clone())
+        .text_color(Color32::TRANSPARENT);
+    if let Some(hint) = hint_text {
+        edit = edit.hint_text(egui::RichText::new(hint).color(ui.visuals().weak_text_color()));
+    }
+
+    let mut out = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+            ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
+            edit.show(ui)
+        })
+        .inner;
+
+    let (vis_text, vis_map) = format_bidi_mapped(text, BaseDirection::Auto);
+    let vis_galley = ui.fonts(|f| f.layout_no_wrap(vis_text, font_id.clone(), text_color));
+    let glyphs: Vec<(f32, f32)> = vis_galley
+        .rows
+        .first()
+        .map(|r| r.glyphs.iter().map(|g| (g.pos.x, g.max_x())).collect())
+        .unwrap_or_default();
+
+    let total_chars = text.chars().count();
+    let clip_rect = out.text_clip_rect;
+    let scroll_id = out.response.id.with("bidi_scroll_x");
+    let anchor_id = out.response.id.with("bidi_drag_anchor");
+    let blink_id = out.response.id.with("bidi_blink_t");
+    let mut scroll_x: f32 = ui.ctx().data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
+
+    // Remap pointer clicks/drags onto the visual BiDi glyph coordinates when not double/triple-clicking.
+    let pointer_pressed = ui.input(|i| i.pointer.primary_pressed());
+    let pointer_interacting = out.response.clicked()
+        || out.response.dragged()
+        || (out.response.is_pointer_button_down_on() && pointer_pressed);
+    if pointer_interacting && !out.response.double_clicked() && !out.response.triple_clicked() {
+        if let Some(ptr) = ui.input(|i| i.pointer.interact_pos()) {
+            let rel_x = ptr.x - (clip_rect.left() - scroll_x);
+            let c_idx = visual_x_to_boundary_from_bounds(rel_x, &glyphs, &vis_map);
+            let new_range = if pointer_pressed || !out.response.dragged() {
+                ui.ctx().data_mut(|d| d.insert_temp(anchor_id, c_idx));
+                egui::text_selection::CCursorRange::one(egui::text::CCursor::new(c_idx))
+            } else {
+                let anchor: usize = ui
+                    .ctx()
+                    .data(|d| d.get_temp(anchor_id))
+                    .unwrap_or(c_idx);
+                egui::text_selection::CCursorRange::two(
+                    egui::text::CCursor::new(anchor),
+                    egui::text::CCursor::new(c_idx),
+                )
+            };
+            out.state.cursor.set_char_range(Some(new_range));
+            out.state.clone().store(ui.ctx(), out.response.id);
+        }
+    }
+
+    let cr = out.state.cursor.char_range().unwrap_or_else(|| {
+        egui::text_selection::CCursorRange::one(egui::text::CCursor::new(total_chars))
+    });
+    let caret_x = boundary_to_visual_x_from_bounds(
+        cr.primary.index,
+        total_chars,
+        &glyphs,
+        &vis_map,
+        vis_galley.size().x,
+    );
+
+    let max_scroll = (vis_galley.size().x - clip_rect.width()).max(0.0);
+    if caret_x < scroll_x {
+        scroll_x = caret_x;
+    } else if caret_x > scroll_x + clip_rect.width() {
+        scroll_x = caret_x - clip_rect.width();
+    }
+    scroll_x = scroll_x.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_x));
+
+    let base_pos = Pos2::new(clip_rect.left() - scroll_x, out.galley_pos.y);
+    let painter = ui.painter().with_clip_rect(clip_rect);
+
+    if cr.primary.index != cr.secondary.index {
+        let sel_min = cr.primary.index.min(cr.secondary.index);
+        let sel_max = cr.primary.index.max(cr.secondary.index);
+        for (&(gx0, gx1), m) in glyphs.iter().zip(vis_map.iter()) {
+            if m.char_start < sel_max && m.char_end > sel_min {
+                let r = Rect::from_min_max(
+                    Pos2::new(base_pos.x + gx0, clip_rect.top()),
+                    Pos2::new(base_pos.x + gx1, clip_rect.bottom()),
+                );
+                painter.rect_filled(r, CornerRadius::ZERO, orig_sel_bg);
+            }
+        }
+    }
+
+    painter.galley(base_pos, vis_galley.clone(), text_color);
+
+    if out.response.has_focus() {
+        let now = ui.ctx().input(|i| i.time);
+        if out.response.changed() || pointer_interacting {
+            ui.ctx().data_mut(|d| d.insert_temp(blink_id, now));
+        }
+        let t0: f64 = ui.ctx().data(|d| d.get_temp(blink_id)).unwrap_or(now);
+        let elapsed = (now - t0).max(0.0);
+        if (elapsed % 1.0) < 0.55 {
+            let row_h = vis_galley
+                .rows
+                .first()
+                .map(|r| r.height())
+                .unwrap_or(clip_rect.height());
+            let cx = base_pos.x + caret_x;
+            let stroke = Stroke::new(orig_cursor_stroke.width.max(1.5), orig_cursor_stroke.color);
+            painter.line_segment(
+                [Pos2::new(cx, out.galley_pos.y), Pos2::new(cx, out.galley_pos.y + row_h)],
+                stroke,
+            );
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    out.response
 }
 
 #[cfg(test)]
@@ -495,5 +809,34 @@ mod tests {
         assert!(vis.starts_with(r"C:\Users\"));
         assert!(vis.ends_with(".pdf"));
         assert!(!vis.contains('ح')); // replaced with shaped presentation form
+    }
+
+    #[test]
+    fn mapped_bidi_boundaries_and_hit_testing_work_for_persian_and_mixed() {
+        // Pure Persian: "کاتالوگ" (7 chars)
+        let word = "کاتالوگ";
+        let (vis, map) = format_bidi_mapped(word, BaseDirection::Auto);
+        assert_eq!(vis.chars().count(), 7);
+        assert_eq!(map.len(), 7);
+        let bounds: Vec<(f32, f32)> = (0..7).map(|i| (i as f32 * 10.0, (i + 1) as f32 * 10.0)).collect();
+        // Start of Persian word (0) is on the far right (70.0), end (7) is on the far left (0.0).
+        assert_eq!(boundary_to_visual_x_from_bounds(0, 7, &bounds, &map, 70.0), 70.0);
+        assert_eq!(boundary_to_visual_x_from_bounds(7, 7, &bounds, &map, 70.0), 0.0);
+        // Clicking far left returns logical end (7), clicking far right returns logical start (0).
+        assert_eq!(visual_x_to_boundary_from_bounds(1.0, &bounds, &map), 7);
+        assert_eq!(visual_x_to_boundary_from_bounds(69.0, &bounds, &map), 0);
+
+        // Ligature + ZWNJ: "سلام" & "می‌خواهم"
+        let (vis_salam, map_salam) = format_bidi_mapped("سلام", BaseDirection::Auto);
+        assert_eq!(vis_salam.chars().count(), 3);
+        let b_salam: Vec<(f32, f32)> = (0..3).map(|i| (i as f32 * 10.0, (i + 1) as f32 * 10.0)).collect();
+        assert_eq!(boundary_to_visual_x_from_bounds(0, 4, &b_salam, &map_salam, 30.0), 30.0);
+        assert_eq!(boundary_to_visual_x_from_bounds(4, 4, &b_salam, &map_salam, 30.0), 0.0);
+
+        let (vis_zwnj, map_zwnj) = format_bidi_mapped("می\u{200C}خواهم", BaseDirection::Auto);
+        assert_eq!(vis_zwnj.chars().count(), 7);
+        let b_zwnj: Vec<(f32, f32)> = (0..7).map(|i| (i as f32 * 10.0, (i + 1) as f32 * 10.0)).collect();
+        assert_eq!(boundary_to_visual_x_from_bounds(2, 8, &b_zwnj, &map_zwnj, 70.0), 50.0);
+        assert_eq!(boundary_to_visual_x_from_bounds(3, 8, &b_zwnj, &map_zwnj, 70.0), 50.0);
     }
 }

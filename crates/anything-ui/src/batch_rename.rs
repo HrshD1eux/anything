@@ -54,19 +54,52 @@ impl SearchApp {
                 .num_columns(4)
                 .spacing([8.0, 6.0])
                 .show(ui, |ui| {
+                    let body_font = egui::TextStyle::Body.resolve(ui.style());
                     ui.label(loc.tr("dialog.batch_rename.find", "Find:"));
-                    ui.add(egui::TextEdit::singleline(&mut batch.find).desired_width(170.0));
+                    crate::bidi_shaper::show_bidi_singleline_edit(
+                        ui,
+                        &mut batch.find,
+                        body_font.clone(),
+                        p.text_primary,
+                        170.0,
+                        true,
+                        None,
+                    );
                     ui.label(loc.tr("dialog.batch_rename.replace", "Replace:"));
-                    ui.add(egui::TextEdit::singleline(&mut batch.replace).desired_width(170.0));
+                    crate::bidi_shaper::show_bidi_singleline_edit(
+                        ui,
+                        &mut batch.replace,
+                        body_font.clone(),
+                        p.text_primary,
+                        170.0,
+                        true,
+                        None,
+                    );
                     ui.end_row();
 
                     ui.label(loc.tr("dialog.batch_rename.prefix", "Prefix:"));
-                    ui.add(egui::TextEdit::singleline(&mut batch.prefix).desired_width(170.0));
+                    crate::bidi_shaper::show_bidi_singleline_edit(
+                        ui,
+                        &mut batch.prefix,
+                        body_font.clone(),
+                        p.text_primary,
+                        170.0,
+                        true,
+                        None,
+                    );
                     ui.label(loc.tr(
                         "dialog.batch_rename.suffix",
                         "Suffix (before ext):",
                     ));
-                    ui.add(egui::TextEdit::singleline(&mut batch.suffix).desired_width(170.0));
+                    crate::bidi_shaper::show_bidi_singleline_edit(
+                        ui,
+                        &mut batch.suffix,
+                        body_font,
+                        p.text_primary,
+                        170.0,
+                        true,
+                        None,
+                    );
                     ui.end_row();
                 });
             ui.add_space(4.0);
